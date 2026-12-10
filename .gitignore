@@ -5,3 +5,6 @@ __pycache__/
 .venv/
 build/
 dist/
+server/wrangler.toml
+server/.dev.vars*
+server/.wrangler/
