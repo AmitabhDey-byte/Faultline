@@ -1,6 +1,6 @@
 # Faultline
 
-Faultline is a terminal companion for Linux developers. It explains failed commands in place with a short summary, a probable cause, and a suggested next step. Local rules work offline. An optional remote model can reason over the command and the error text you choose to share.
+Faultline is a terminal companion for Linux developers. It explains failed commands in place with a short summary, a probable cause, and a suggested next step. Use built-in offline rules, a model running on your machine, your own Gemini, OpenAI, or Grok API key, or prepaid Cloudflare inference.
 
 Faultline keeps diagnosis close to the command. It shows its confidence and leaves decisions and fixes to you.
 
@@ -9,7 +9,9 @@ Faultline keeps diagnosis close to the command. It shows its confidence and leav
 - Interactive failure detection for Bash and Zsh.
 - Explicit execution with live stdout and stderr, bounded diagnostic capture, and the child’s exit status.
 - Manual diagnosis from an argument, a pipe, or interactive input.
-- Local rules and optional OpenAI-compatible cloud inference with consent and secret redaction.
+- Local models through a loopback Chat Completions server.
+- Gemini, OpenAI, Grok, and custom provider support with your own API key.
+- Opt-in Cloudflare Workers AI with prepaid credits purchased through hosted UPI checkout.
 - Compact Rich panels and local, clearable SQLite history.
 
 ## Install
@@ -82,25 +84,65 @@ faultline history --clear
 
 Put Faultline options before `--` and child arguments after it. For a child expression involving shell builtins, a pipeline, or redirects, explicitly invoke your shell, for example `faultline run -- bash -c 'generate | consume'`. Faultline writes its diagnostic panels to stderr.
 
-## Cloud inference
+## Choose an inference provider
 
-Faultline accepts the full URL of an OpenAI-compatible Chat Completions endpoint. Its request uses system and user messages and expects a JSON object in the first returned message. Configure the URL and model before enabling the provider. The API key setting is the **name** of an environment variable. Leave it empty only if your service accepts unauthenticated requests.
+`local` uses built-in offline rules and is the default. When a configured model fails or you decline cloud consent, Faultline falls back to those rules.
 
-The following example uses Google Gemma 4 26B A4B. Cloudflare lists and hosts this model, and its model page documents Chat Completions compatibility. It is a mixture-of-experts deployment with approximately 4 billion active parameters. Model and endpoint selection are explicit. Provision your own Workers AI account and scoped token to use it. [Cloudflare model documentation](https://developers.cloudflare.com/workers-ai/models/gemma-4-26b-a4b-it/) · [Cloudflare Chat Completions documentation](https://developers.cloudflare.com/workers-ai/configuration/open-ai-compatibility/) · [Google model specifications](https://docs.cloud.google.com/gemini/platform/models/open-models/use-gemma)
+### Run a model offline
+
+Run a local Chat Completions server such as [Ollama](https://docs.ollama.com/api/openai-compatibility). With Ollama, start the service with `OLLAMA_NO_CLOUD=1` and pull or import the model while online. A previously installed local model works without an internet connection. [Ollama configuration](https://docs.ollama.com/faq) · [Qwen Coder model sizes](https://ollama.com/library/qwen2.5-coder)
 
 ~~~bash
-# Set CLOUDFLARE_ACCOUNT_ID and export CLOUDFLARE_API_TOKEN in your shell.
-faultline config endpoint \
-  "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/ai/v1/chat/completions"
-faultline config model @cf/google/gemma-4-26b-a4b-it
-faultline config api_key_env CLOUDFLARE_API_TOKEN
-faultline config provider openai-compatible
+# In the terminal that runs Ollama, or set this variable on its service.
+OLLAMA_NO_CLOUD=1 ollama serve
+
+# In another terminal, download once and configure Faultline.
+ollama pull qwen2.5-coder:3b
+faultline config model qwen2.5-coder:3b
+faultline config provider offline
 faultline diagnose 'PermissionError: permission denied'
 ~~~
 
-In a terminal, Faultline shows a redacted preview and asks separately for cloud consent. Pass `--cloud` to `diagnose` or `run` to give consent for that invocation, including in scripts. Pass `--local` to force offline diagnosis. `faultline config auto_cloud true` gives standing consent for the configured endpoint and model. Changes to the endpoint, model, provider or key reference made through the CLI reset it. If you edit the TOML directly, review `auto_cloud` before changing where it sends data.
+Faultline defaults to `http://127.0.0.1:11434/v1/chat/completions`. Set `offline_endpoint` to another compatible loopback service if needed. Faultline uses loopback addresses exclusively in offline mode. Use a local-only runner so it processes requests on your machine.
 
-Timeouts, connectivity issues, rate limits, and responses that fail schema validation produce a short warning followed by local diagnosis. The integration is tested with mocked inference, so the account-specific credentials, policies and live availability remain deployment checks.
+### Bring your own API key
+
+Export the key in your shell, choose a Chat Completions model available to your account, then select the provider.
+
+| Provider | Default key variable | API documentation |
+| --- | --- | --- |
+| `gemini` | `GEMINI_API_KEY` | [Gemini API](https://ai.google.dev/gemini-api/docs/openai) |
+| `openai` | `OPENAI_API_KEY` | [OpenAI API](https://platform.openai.com/docs/api-reference/chat/create) |
+| `grok` | `XAI_API_KEY` | [Grok API](https://grok.com/product/api/chat) |
+
+~~~bash
+faultline config model MODEL_ID
+faultline config provider gemini
+faultline diagnose --cloud 'PermissionError: permission denied'
+~~~
+
+The named providers use their official endpoints and the key variables in the table. Your key stays in the environment. Your provider handles usage and billing directly.
+
+Existing custom endpoints still work through `openai-compatible`. Set `endpoint` to the full Chat Completions URL, specify `model`, and set `api_key_env` when the endpoint requires authentication.
+
+### Buy paid Cloudflare inference
+
+Set `cloud_url` to a deployed Faultline cloud service. The service provides its own price and grant of credits. Purchases are one-time and use Hyperswitch hosted UPI checkout. [Deploy the cloud service](server/README.md)
+
+~~~bash
+faultline config cloud_url https://faultline.example.com
+faultline config provider cloudflare
+faultline cloud buy
+# Open the checkout link on a UPI-capable device and complete payment.
+faultline cloud status
+faultline diagnose --cloud 'PermissionError: permission denied'
+~~~
+
+Each successful paid diagnosis uses one credit. `cloud buy` resumes an existing pending purchase for this installation. `cloud status` verifies the payment on the server and shows available credits. The local access token lives in `$XDG_STATE_HOME/faultline/cloud/` or `~/.local/state/faultline/cloud/` under the service origin. Keep this directory private and back it up if you need the same credits on a new installation.
+
+### Control what goes online
+
+In a terminal, Faultline shows a redacted preview and asks for consent before cloud diagnosis. Pass `--cloud` to consent for an invocation, including in scripts. Pass `--local` to keep the invocation offline. `faultline config auto_cloud true` gives standing consent and can spend prepaid credits when `cloudflare` is selected. Changing the provider, cloud service, model, custom endpoint, or key reference through the CLI resets standing consent. Review `auto_cloud` when editing the TOML manually.
 
 ## Configuration
 
@@ -108,10 +150,12 @@ Timeouts, connectivity issues, rate limits, and responses that fail schema valid
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `provider` | `"local"` | `local` or `openai-compatible` |
-| `endpoint` | `""` | Full Chat Completions URL. Remote endpoints require HTTPS. |
-| `model` | `""` | Provider model identifier |
-| `api_key_env` | `""` | Environment variable containing a bearer token |
+| `provider` | `"local"` | `local`, `offline`, `gemini`, `openai`, `grok`, `cloudflare`, or `openai-compatible` |
+| `endpoint` | `""` | Full Chat Completions URL for the custom provider |
+| `offline_endpoint` | `"http://127.0.0.1:11434/v1/chat/completions"` | Loopback URL for a local model server |
+| `cloud_url` | `""` | Origin of the paid Faultline service |
+| `model` | `""` | Model identifier for offline, named, and custom LLM providers |
+| `api_key_env` | `""` | Bearer token environment variable for the custom provider |
 | `auto_detect` | `true` | Prompt after failures detected by the shell hook |
 | `auto_cloud` | `false` | Grant standing cloud consent for diagnoses |
 | `timeout` | `12.0` | HTTP timeout in seconds per network operation, greater than zero and up to 120 |
@@ -133,6 +177,7 @@ Faultline never runs suggested fixes, elevates permissions, or adds telemetry. `
 | `faultline/config.py` | Validated TOML configuration and private file writes |
 | `faultline/core.py` | Diagnostic data, redaction, and offline rules |
 | `faultline/llm.py` | Provider contract, HTTP client, and response validation |
+| `faultline/cloud.py`, `server/` | Prepaid checkout and Cloudflare inference service |
 | `faultline/shell.py`, `shell/` | Shell installation, command execution, and stream capture |
 | `faultline/storage.py` | SQLite history and retention |
 
@@ -146,7 +191,7 @@ python -m pytest -q
 python -m build
 ~~~
 
-Run the suite on Linux with Bash and Zsh on `PATH` to exercise both interactive hooks. Tests use temporary configuration, history, and pseudo-terminals. Inference tests use HTTPX mocks and need no API credentials.
+Run the suite on Linux with Bash and Zsh on `PATH` to exercise both interactive hooks. Tests use temporary configuration, history, and pseudo-terminals. Inference tests use HTTPX mocks and need no API credentials. Run `node --test server/worker.test.mjs` with Node.js 22+ to exercise checkout and credit accounting with SQLite and mocked external services.
 
 ## Known limitations
 

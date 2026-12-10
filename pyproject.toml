@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "faultline"
-version = "0.1.0"
+version = "0.2.0"
 description = "Terminal-native command failure diagnosis for Linux"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -36,7 +36,8 @@ packages = ["faultline"]
 shell = "faultline/shell"
 
 [tool.hatch.build.targets.sdist]
-include = ["/faultline", "/shell", "/tests", "/README.md", "/LICENSE", "/pyproject.toml"]
+include = ["/faultline", "/shell", "/server", "/tests", "/README.md", "/LICENSE", "/pyproject.toml"]
+exclude = ["/server/wrangler.toml", "/server/.dev.vars*", "/server/.wrangler/**"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
