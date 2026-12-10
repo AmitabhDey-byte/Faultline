@@ -36,43 +36,62 @@ class OpenAICompatible:
 
     def diagnose(self, context: Failure) -> Diagnosis:
         settings = self.settings
-        headers = {}
-        if settings.api_key_env:
-            if not (key := os.environ.get(settings.api_key_env)):
-                raise InferenceError(f"{settings.api_key_env} is unset or empty")
+        target = settings.target
+        if target is None:
+            raise InferenceError("no model provider is configured")
+        key = None
+        if target.key_env:
+            if not (key := os.environ.get(target.key_env)):
+                raise InferenceError(f"{target.key_env} is unset or empty")
             if not re.fullmatch(r"[\x21-\x7e]+", key):
-                raise InferenceError(f"{settings.api_key_env} is not a valid bearer token")
-            headers["Authorization"] = f"Bearer {key}"
+                raise InferenceError(f"{target.key_env} is not a valid bearer token")
         payload = {
             "model": settings.model,
             "messages": [
                 {"role": "system", "content": _SYSTEM},
                 {"role": "user", "content": json.dumps(asdict(context))},
             ],
-            "max_tokens": 600,
+            target.token_parameter: 600 if settings.provider == "openai-compatible" else 1200,
         }
-        try:
-            with httpx.Client(
-                timeout=settings.timeout, follow_redirects=False, trust_env=False, transport=self.transport
-            ) as client, client.stream("POST", settings.endpoint, json=payload, headers=headers) as response:
-                response.raise_for_status()
-                body = bytearray()
-                for chunk in response.iter_bytes(chunk_size=4096):
-                    body.extend(chunk)
-                    if len(body) > 65536:
-                        raise InferenceError("provider response exceeded 64 KiB")
-        except httpx.TimeoutException:
-            raise InferenceError("inference request timed out") from None
-        except httpx.HTTPStatusError as error:
-            status = error.response.status_code
-            if status == 429:
-                raise InferenceError("provider rate limit reached (HTTP 429)") from None
-            if status in {401, 403}:
-                raise InferenceError(f"provider rejected authentication (HTTP {status})") from None
-            raise InferenceError(f"provider returned HTTP {status}") from None
-        except (httpx.RequestError, httpx.InvalidURL):
-            raise InferenceError("could not reach the configured inference endpoint") from None
-        return parse_response(body)
+        return parse_response(exchange(
+            "POST", target.endpoint, settings.timeout, token=key, payload=payload, transport=self.transport
+        ))
+
+
+def exchange(
+    method: str,
+    url: str,
+    timeout: float,
+    *,
+    token: str | None = None,
+    payload: dict | None = None,
+    transport: httpx.BaseTransport | None = None,
+) -> bytearray:
+    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    try:
+        with httpx.Client(
+            timeout=timeout, follow_redirects=False, trust_env=False, transport=transport
+        ) as client, client.stream(method, url, json=payload, headers=headers) as response:
+            response.raise_for_status()
+            body = bytearray()
+            for chunk in response.iter_bytes(chunk_size=4096):
+                body.extend(chunk)
+                if len(body) > 65536:
+                    raise InferenceError("provider response exceeded 64 KiB")
+            return body
+    except httpx.TimeoutException:
+        raise InferenceError("provider request timed out") from None
+    except httpx.HTTPStatusError as error:
+        status = error.response.status_code
+        if status == 429:
+            raise InferenceError("provider rate limit reached (HTTP 429)") from None
+        if status in {401, 403}:
+            raise InferenceError(f"provider rejected authentication (HTTP {status})") from None
+        if status == 402:
+            raise InferenceError("payment or credits are required (HTTP 402)") from None
+        raise InferenceError(f"provider returned HTTP {status}") from None
+    except (httpx.RequestError, httpx.InvalidURL):
+        raise InferenceError("could not reach the configured provider") from None
 
 
 def parse_response(body: bytes | bytearray) -> Diagnosis:
