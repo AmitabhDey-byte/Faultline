@@ -34,7 +34,7 @@ _QUOTED_SECRET = re.compile(
 )
 _TOKEN = re.compile(
     r"(?i)\bBearer[ \t]+[a-z0-9._~+/=-]+"
-    r"|\b(?:sk-(?:proj-)?|gh[pousr]_|github_pat_|glpat-|xox[baprs]-)[A-Za-z0-9_-]{10,}"
+    r"|\b(?:sk-(?:proj-)?|gh[pousr]_|github_pat_|glpat-|xox[baprs]-|xai-|flc_)[A-Za-z0-9_-]{10,}"
     r"|\b(?:AKIA|ASIA)[A-Z0-9]{16}\b"
     r"|\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b"
 )
