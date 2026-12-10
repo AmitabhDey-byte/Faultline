@@ -1,0 +1,42 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "faultline"
+version = "0.1.0"
+description = "Terminal-native command failure diagnosis for Linux"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
+keywords = ["terminal", "diagnostics", "bash", "zsh"]
+classifiers = [
+    "Environment :: Console",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3 :: Only",
+]
+dependencies = [
+    "httpx>=0.27,<1",
+    "pydantic>=2.7,<3",
+    "rich>=13.7,<16",
+    "typer>=0.16,<1",
+]
+
+[project.optional-dependencies]
+dev = ["build>=1.2,<2", "pytest>=8,<10"]
+
+[project.scripts]
+faultline = "faultline.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["faultline"]
+
+[tool.hatch.build.targets.wheel.force-include]
+shell = "faultline/shell"
+
+[tool.hatch.build.targets.sdist]
+include = ["/faultline", "/shell", "/tests", "/README.md", "/LICENSE", "/pyproject.toml"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
