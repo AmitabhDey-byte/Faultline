@@ -1,3 +1,4 @@
+import json
 import platform
 import subprocess
 import sys
@@ -11,8 +12,9 @@ def main() -> None:
     root = Path(__file__).resolve().parent.parent
     project = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))["project"]
     release = project["version"]
-    if version(project["name"]) != release:
-        raise SystemExit("Install this release with the standalone extra.")
+    npm = json.loads((root / "package.json").read_text(encoding="utf-8"))
+    if npm["version"] != release or version(project["name"]) != release:
+        raise SystemExit("Install this release with the standalone extra and match the npm version.")
     architecture = {"amd64": "x64", "x86_64": "x64", "aarch64": "arm64"}.get(platform.machine().lower())
     if sys.platform == "win32" and architecture == "x64":
         target = "windows"

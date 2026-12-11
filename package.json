@@ -1,0 +1,17 @@
+{
+  "name": "faultline-terminal",
+  "version": "0.3.0",
+  "description": "Interactive terminal diagnostics for Windows",
+  "license": "MIT",
+  "repository": "github:AmitabhDey-byte/Faultline",
+  "os": ["win32"],
+  "cpu": ["x64"],
+  "engines": { "node": ">=18" },
+  "bin": { "faultline": "./scripts/faultline.cjs" },
+  "files": ["scripts/faultline.cjs", "dist/windows/faultline.exe"],
+  "scripts": {
+    "build:standalone": "python scripts/build_standalone.py",
+    "prepack": "node -e \"require('node:fs').accessSync('dist/windows/faultline.exe')\""
+  },
+  "funding": "https://buymeacoffee.com/"
+}
