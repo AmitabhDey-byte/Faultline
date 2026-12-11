@@ -35,6 +35,7 @@ _HELP = (
 
 
 class RequestReview(ModalScreen[bool]):
+    AUTO_FOCUS = "#cancel"
     BINDINGS = [Binding("escape", "cancel", "Cancel")]
 
     def __init__(self, preview: Text) -> None:
@@ -49,9 +50,6 @@ class RequestReview(ModalScreen[bool]):
             with Horizontal(classes="actions"):
                 yield Button("Cancel", id="cancel")
                 yield Button("Send request", id="send", variant="primary")
-
-    def on_mount(self) -> None:
-        self.query_one("#cancel", Button).focus()
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         event.stop()
@@ -406,9 +404,8 @@ class FaultlineApp(App[None]):
         target = settings.target
         secret = self.session_key or saved_api_key(settings.provider)
         key_env = target.key_env if target else ""
-        context = Failure(stderr=editor.text).redacted(key_env, secret=secret)
-        launch = partial(self._start_diagnosis, context, settings, key_env, secret)
-        if use_api and target and target.remote:
+        review = bool(use_api and target and target.remote)
+        if review and target:
             if target.key_env and not valid_key(secret or os.environ.get(target.key_env, "")):
                 if settings.provider in API_PROVIDERS:
                     self.action_view("api")
@@ -417,15 +414,43 @@ class FaultlineApp(App[None]):
                 else:
                     self._message("#progress", f"Set {target.key_env} to use the API.", error=True)
                 return
+        self._set_busy(True)
+        self._message("#progress", "Preparing diagnosis…")
+        self._prepare_diagnosis(Failure(stderr=editor.text), settings, key_env, secret, review)
+
+    def _set_busy(self, busy: bool) -> None:
+        self.busy = busy
+        self.query_one("#analyze", Button).disabled = busy
+        self.query_one("#review-api", Button).disabled = busy
+
+    @work(thread=True)
+    def _prepare_diagnosis(
+        self, failure: Failure, settings: Settings, key_env: str, secret: str, review: bool,
+    ) -> None:
+        context = failure.prepared(key_env, secret=secret)
+        if not get_current_worker().is_cancelled:
+            self.call_from_thread(self._review_diagnosis, context, settings, key_env, secret, review)
+
+    def _review_diagnosis(
+        self, context: Failure, settings: Settings, key_env: str, secret: str, review: bool,
+    ) -> None:
+        target = settings.target
+        launch = partial(self._start_diagnosis, context, settings, key_env, secret)
+        if review and target:
             preview = preview_text(context, target.label, target.endpoint, settings.model)
-            self.push_screen(RequestReview(preview), lambda approved: launch(True) if approved else None)
+
+            def on_review(approved: bool | None) -> None:
+                if approved:
+                    launch(True)
+                else:
+                    self._set_busy(False)
+                    self._message("#progress", "")
+
+            self.push_screen(RequestReview(preview), on_review)
         else:
             launch(bool(target and not target.remote))
 
     def _start_diagnosis(self, context: Failure, settings: Settings, key_env: str, secret: str, use_model: bool) -> None:
-        self.busy = True
-        self.query_one("#analyze", Button).disabled = True
-        self.query_one("#review-api", Button).disabled = True
         self._message("#progress", "Analyzing error…")
         self._run_analysis(context, settings, key_env, secret, use_model)
 
@@ -449,9 +474,7 @@ class FaultlineApp(App[None]):
             self.call_from_thread(self._show_result, content, warning)
 
     def _show_result(self, content: Text, warning: str) -> None:
-        self.busy = False
-        self.query_one("#analyze", Button).disabled = False
-        self.query_one("#review-api", Button).disabled = False
+        self._set_busy(False)
         self._message("#progress", warning, error=bool(warning))
         result = self.query_one("#result", Static)
         result.update(content)

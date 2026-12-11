@@ -61,11 +61,12 @@ def resolve_settings() -> Settings:
 
 def show_diagnosis(
     failure: Failure, settings: Settings, cloud: bool | None = None, *, hook_prompt: bool = False,
+    argv: list[str] | None = None,
 ) -> None:
     target = settings.target
     key_env = target.key_env if target else ""
     secret = saved_api_key(settings.provider)
-    context = failure.redacted(key_env, secret=secret)
+    context = None
     consent = False
     reviewed = False
     if target and (not target.remote or cloud is not False):
@@ -75,6 +76,7 @@ def show_diagnosis(
         else:
             consent = not target.remote or cloud is True or settings.auto_cloud
         if key_available and not consent and sys.stderr.isatty():
+            context = failure.prepared(key_env, secret=secret, argv=argv)
             preview = preview_text(context, target.label, target.endpoint, settings.model)
             terminal.print(Panel(preview, title="Faultline · API request", border_style="blue"))
             question = f"Ask Faultline to explain with {target.label}?" if hook_prompt else "Send this diagnostic context?"
@@ -89,6 +91,8 @@ def show_diagnosis(
         question = f"Faultline · Command failed ({failure.status}). Ask Faultline to explain{label}?"
         if not confirm(question, default=True):
             return
+    if context is None:
+        context = failure.prepared(key_env, secret=secret, argv=argv)
 
     def stream_started() -> None:
         if target and sys.stderr.isatty():
@@ -199,7 +203,7 @@ def run(
     if status:
         try:
             command = shell.format_command(argv)
-            show_diagnosis(Failure(command, status, stdout, stderr), resolve_settings(), cloud)
+            show_diagnosis(Failure(command, status, stdout, stderr), resolve_settings(), cloud, argv=argv)
         except KeyboardInterrupt:
             pass
     raise typer.Exit(status)

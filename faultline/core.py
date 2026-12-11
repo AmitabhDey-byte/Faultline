@@ -1,10 +1,12 @@
 import os
 import re
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, replace
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, StringConstraints
 from rich.text import Text
+
+from .git_context import GitContext, collect_git_context, redact_remote_urls
 
 CAPTURE_LIMIT = 8192
 COMMAND_LIMIT = 2048
@@ -73,16 +75,40 @@ class Failure:
     stdout: str | None = None
     stderr: str | None = None
     terminal_output: str | None = None
+    git: GitContext | None = None
+
+    def prepared(
+        self, key_env: str = "", *, secret: str = "", argv: list[str] | None = None,
+    ) -> "Failure":
+        evidence = "\n".join(
+            _TERMINAL_CODES.sub("", (value or "")[-CAPTURE_LIMIT:])
+            for value in (self.stderr, self.stdout, self.terminal_output)
+        )
+        git = self.git or collect_git_context(self.command, evidence, argv=argv)
+        return replace(self, git=git).redacted(key_env, secret=secret)
 
     def redacted(self, key_env: str = "", *, secret: str = "") -> "Failure":
+        def clean(value: str) -> str:
+            value = redact(value, key_env, secret=secret)
+            return redact_remote_urls(value) if self.git is not None else value
+
         return Failure(
-            command=redact(self.command, key_env, secret=secret)[:COMMAND_LIMIT],
+            command=clean(self.command)[:COMMAND_LIMIT],
             status=self.status,
-            stdout=None if self.stdout is None else redact(self.stdout, key_env, secret=secret)[-CAPTURE_LIMIT:],
-            stderr=None if self.stderr is None else redact(self.stderr, key_env, secret=secret)[-CAPTURE_LIMIT:],
-            terminal_output=(None if self.terminal_output is None
-                             else redact(self.terminal_output, key_env, secret=secret)[-CAPTURE_LIMIT:]),
+            stdout=None if self.stdout is None else clean(self.stdout)[-CAPTURE_LIMIT:],
+            stderr=None if self.stderr is None else clean(self.stderr)[-CAPTURE_LIMIT:],
+            terminal_output=None if self.terminal_output is None else clean(self.terminal_output)[-CAPTURE_LIMIT:],
+            git=(replace(self.git, branch=clean(self.git.branch)[:160])
+                 if self.git is not None and self.git.branch is not None else self.git),
         )
+
+    def payload(self) -> dict:
+        context = asdict(self)
+        if self.git and self.git.fields():
+            context["git"] = self.git.fields()
+        else:
+            context.pop("git")
+        return context
 
 
 ShortText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=700)]
@@ -121,13 +147,156 @@ def preview_text(failure: Failure, label: str, endpoint: str, model: str) -> Tex
         if value is not None and value != "":
             preview.append(f"\n\n{field}\n", style="bold")
             preview.append(str(value))
+    if failure.git and failure.git.fields():
+        preview.append("\n\nGit context\n", style="bold")
+        preview.append("\n".join(
+            f"{field.replace('_', ' ').capitalize()}: {str(value).replace('_', ' ') if field in {'issue', 'remote_access'} else value}"
+            for field, value in failure.git.fields().items()
+        ))
     return preview
 
 
 _MISSING_MODULE = re.compile(r"""ModuleNotFoundError:\s*No module named ['"]([\w.]+)['"]""")
 
+_GIT_ADVICE = {
+    "authentication": (
+        "Git authentication failed",
+        "The remote rejected credentials or Git could not obtain them.",
+        "Check your credential manager and account. For SSH, check which key your SSH agent offers.",
+        "A valid credential or matching SSH key lets Git authenticate to the remote.",
+    ),
+    "permission": (
+        "Git remote access denied",
+        "The operation was denied by the remote, its access policy, or an intervening server.",
+        "Check your repository role, token permissions, and branch protection rules.",
+        "Repository and branch policies can restrict an operation even with valid credentials.",
+    ),
+    "remote_not_found": (
+        "Git remote not found or private",
+        "The repository address may be wrong, or the remote may hide it from your account.",
+        "Verify the configured remote address privately and confirm your account has repository access.",
+        "A correct address and an authorized account allow the server to identify the repository.",
+    ),
+    "unreachable": (
+        "Git remote unreachable",
+        "Git reported a DNS or connection failure before it could complete the remote operation.",
+        "Check the remote host address, network connection, and any required VPN or proxy.",
+        "Git needs to resolve and connect to the host before it can exchange repository data.",
+    ),
+    "diverged": (
+        "Git push rejected",
+        "The remote reported that the update would not fast-forward its branch.",
+        "Review the local and remote commits and choose how to integrate the remote changes before retrying.",
+        "Preserving the remote commits lets Git advance the remote branch without discarding history.",
+    ),
+    "no_upstream": (
+        "Git upstream missing",
+        "The current local branch has no upstream set for this operation.",
+        "Use git branch -vv to review tracking and choose the intended remote branch.",
+        "Tracking identifies the remote branch Git should compare with or use by default.",
+    ),
+    "conflicts": (
+        "Git merge conflicts",
+        "Git has unresolved entries in the index.",
+        "Run git status to find the conflicting paths. Review and resolve them before continuing the operation.",
+        "The in-progress operation can continue once Git has a resolved version of each conflicting path.",
+    ),
+    "would_overwrite": (
+        "Git would overwrite local changes",
+        "The requested operation would replace files with local edits or untracked content.",
+        "Review git status and git diff. Preserve the affected work before retrying.",
+        "Git protects local content that would be overwritten by the requested operation.",
+    ),
+    "identity": (
+        "Git commit identity missing",
+        "Git could not determine an author or committer identity.",
+        "Check user.name and user.email in git config and review any author or committer environment overrides.",
+        "Git needs an identity to attribute a commit.",
+    ),
+    "nothing_staged": (
+        "Git has nothing staged to commit",
+        "Git reported that there are no staged changes to record.",
+        "Use git status and git diff --cached to review what would be included in a commit.",
+        "An ordinary commit records changes from the index.",
+    ),
+    "detached": (
+        "Git HEAD is detached",
+        "HEAD points directly to a commit, so there is no current branch for this operation.",
+        "Check git status and identify the branch or commit you intend to use before retrying.",
+        "Commands that depend on the current branch need an explicit destination or a checked-out branch.",
+    ),
+    "no_remote": (
+        "Git remote missing",
+        "Git could not determine a configured destination for the remote operation.",
+        "Check git remote and git branch -vv and identify the intended destination.",
+        "Git needs a remote or an explicit repository address for the operation.",
+    ),
+    "no_repository": (
+        "Git repository not found",
+        "The Git command could not locate a repository for the supplied working directory.",
+        "Check your working directory or the path supplied to git -C.",
+        "Running from the intended repository makes its Git metadata available.",
+    ),
+}
+
+
+def diagnose_git(git: GitContext) -> Diagnosis | None:
+    issue = git.issue
+    if issue is None:
+        if git.in_repository is False and git.operation in {
+            "add", "am", "branch", "checkout", "cherry-pick", "commit", "fetch", "merge", "pull",
+            "push", "rebase", "remote", "restore", "revert", "stash", "status", "switch", "tag",
+        }:
+            issue = "no_repository"
+        elif git.merge_conflicts and git.operation in {"am", "checkout", "cherry-pick", "commit", "merge",
+                                                     "pull", "rebase", "revert", "switch"}:
+            issue = "conflicts"
+        elif git.operation == "commit" and git.author_identity_configured is False:
+            issue = "identity"
+    if advice := _GIT_ADVICE.get(issue):
+        title, cause, solution, why = advice
+        summary = "Git could not complete the requested operation."
+        if issue == "diverged" and git.behind:
+            branch = f"Branch {git.branch}" if git.branch else "The local branch"
+            summary = (f"{branch} is {git.ahead} ahead and {git.behind} behind its locally recorded upstream."
+                       if git.ahead else f"{branch} is {git.behind} behind its locally recorded upstream.")
+        return Diagnosis(
+            error_type=title, summary=summary, root_cause=cause, solution=solution, why=why,
+            confidence="medium" if issue == "remote_not_found" or git.issue is None else "high",
+        )
+    if git.operation == "push":
+        if git.detached_head:
+            summary = "HEAD is detached."
+        elif git.behind:
+            summary = f"The local branch is {git.behind} behind its locally recorded upstream."
+        elif git.remote_configured is False:
+            summary = "Git has no configured remote for this push."
+        elif git.upstream_configured is False:
+            summary = "The local branch has no configured upstream."
+        else:
+            return None
+        return Diagnosis(
+            error_type="Git push failed", summary=summary,
+            root_cause="The push failed and the available output does not identify the reason.",
+            solution="Review the push error and use git branch -vv to check tracking and divergence.",
+            why="Tracking and the recorded remote branch help interpret push destination and history errors.",
+            confidence="low",
+        )
+    if git.operation in {"checkout", "switch"} and git.uncommitted_changes:
+        return Diagnosis(
+            error_type="Git branch change failed",
+            summary="The working tree has uncommitted changes.",
+            root_cause="Git may have blocked the requested change to protect local files.",
+            solution="Review the original error, git status, and git diff before retrying.",
+            why="The error identifies whether the target branch would overwrite local content.",
+            confidence="low",
+        )
+    return None
+
 
 def diagnose_local(failure: Failure) -> Diagnosis:
+    if failure.git and (git_diagnosis := diagnose_git(failure.git)):
+        return git_diagnosis
     streams = (failure.stderr or "", failure.stdout or "", failure.terminal_output or "")
     for output in streams:
         if module := _MISSING_MODULE.search(output):
