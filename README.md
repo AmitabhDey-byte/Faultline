@@ -12,6 +12,7 @@ Faultline keeps diagnosis close to the command. It shows its confidence and leav
 - Automatic failure prompts for Bash and Zsh on Linux and WSL.
 - Explicit execution with live stdout and stderr, bounded diagnostic capture, and the child’s exit status.
 - Manual diagnosis from an argument, a pipe, or interactive input.
+- Read-only Git context for failed pushes, merges, commits, and branch switches.
 - Local models through a loopback Chat Completions server.
 - Gemini, OpenAI, Grok, and custom provider support with your own API key.
 - Compact Rich panels and local, clearable SQLite history.
@@ -46,7 +47,7 @@ sudo apt update &&
 sudo apt install faultline
 ~~~
 
-You can also download `faultline_0.3.5_amd64.deb` and install it from your download directory with `sudo apt install ./faultline_0.3.5_amd64.deb`. [Latest release](https://github.com/AmitabhDey-byte/Faultline/releases/latest)
+You can also download `faultline_0.3.6_amd64.deb` and install it from your download directory with `sudo apt install ./faultline_0.3.6_amd64.deb`. [Latest release](https://github.com/AmitabhDey-byte/Faultline/releases/latest)
 
 ### Standalone Linux x64 archive
 
@@ -54,7 +55,7 @@ From the directory containing the Linux release archive, extract and install the
 
 ~~~bash
 unpack="$(mktemp -d)"
-tar -xzf faultline-0.3.5-linux-x64.tar.gz -C "$unpack"
+tar -xzf faultline-0.3.6-linux-x64.tar.gz -C "$unpack"
 sudo install -m 0755 "$unpack/faultline" /usr/local/bin/faultline
 faultline
 ~~~
@@ -145,6 +146,14 @@ Put Faultline options before `--` and child arguments after it. For a child expr
 
 On Windows PowerShell, try `faultline run -- cmd.exe /d /c "echo demo failed 1>&2 & exit /b 7"`. Read `$LASTEXITCODE` immediately afterward to see the child's status.
 
+### Git-aware diagnosis
+
+Run a Git command through Faultline to include its output and relevant repository state. For example, use `faultline run --local -- git push` when you intend to push. A failed push can be explained using the current branch, detached HEAD state, tracking configuration, and locally recorded ahead/behind counts. Faultline can also identify merge conflicts, changes that block a branch switch, and commit identity problems. Git errors pasted into the terminal workspace or `faultline diagnose` use the current working directory for inspection. Use `faultline shell` on Linux and WSL when you want the automatic prompt to include the failed command’s output.
+
+Git inspection works on Windows, Linux, and WSL when Git is on PATH. It uses read-only commands with optional index writes disabled. It never reruns the failed command, invokes credential helpers, or contacts a Git server. An existing local remote can be checked directly. For network remotes, access status comes from the original error, such as a DNS failure, credential rejection, or access denial. It remains unknown when the error gives no evidence. Ahead/behind counts reflect the locally stored upstream, and worktree checks cover the current repository’s files.
+
+If Git or some repository facts are unavailable, Faultline uses the remaining error evidence. With an API provider selected, the request includes only Git facts relevant to the failure. Faultline masks Git remote URLs in the command and output sent for diagnosis. The preview shows the same Git fields included in the request.
+
 ## Choose an inference provider
 
 `local` uses built-in offline rules and is the default. When a configured model fails or you decline cloud consent, Faultline falls back to those rules.
@@ -208,7 +217,7 @@ The terminal workspace shows a redacted preview for every API request. At the co
 
 ## Privacy and security
 
-Cloud requests are opt-in. Faultline sends the available redacted command text, exit status and bounded output tails. It does not send an environment dump, shell history log, or working directory listing. It masks common credential assignments, headers, tokens, keys, and recognizable secret environment values. Redaction is heuristic. Review the preview before approving sensitive requests, or force local diagnosis.
+Cloud requests are opt-in. Faultline sends the available redacted command text, exit status, bounded output tails, and relevant Git facts for Git failures. It does not send an environment dump, shell history log, or working directory listing. It masks common credential assignments, headers, tokens, keys, and recognizable secret environment values. Redaction is heuristic. Review the preview before approving sensitive requests, or force local diagnosis.
 
 History stores timestamps, exit statuses, providers, confidence and redacted summaries. Summaries can still contain details derived from your error text. The database lives in `$XDG_STATE_HOME/faultline/history.sqlite3` or `~/.local/state/faultline/history.sqlite3` on Linux and `%LOCALAPPDATA%\Faultline\history.sqlite3` on Windows. `faultline history --clear` deletes all saved diagnoses. Captured streams are buffered in memory.
 
@@ -222,6 +231,7 @@ Faultline never runs suggested fixes, elevates permissions, or adds telemetry. `
 | `faultline/tui.py` | Keyboard and mouse navigation, terminal editor, API setup, and request review |
 | `faultline/config.py` | Validated TOML configuration and private file writes |
 | `faultline/core.py` | Diagnostic data, redaction, and offline rules |
+| `faultline/git_context.py` | Read-only Git inspection and failure-specific context |
 | `faultline/llm.py` | Provider contract, HTTP client, and response validation |
 | `faultline/shell.py`, `shell/` | Shell installation, command execution, and stream capture |
 | `faultline/storage.py` | SQLite history and retention |

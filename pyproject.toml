@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "faultline-terminal"
-version = "0.3.5"
+version = "0.3.6"
 description = "Interactive terminal diagnostics for Windows and Linux"
 readme = "README.md"
 requires-python = ">=3.11"
