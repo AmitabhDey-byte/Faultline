@@ -36,8 +36,7 @@ packages = ["faultline"]
 shell = "faultline/shell"
 
 [tool.hatch.build.targets.sdist]
-include = ["/faultline", "/shell", "/server", "/tests", "/README.md", "/LICENSE", "/pyproject.toml"]
-exclude = ["/server/wrangler.toml", "/server/.dev.vars*", "/server/.wrangler/**"]
+include = ["/faultline", "/shell", "/tests", "/README.md", "/LICENSE", "/pyproject.toml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
