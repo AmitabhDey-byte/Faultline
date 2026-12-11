@@ -1,29 +1,61 @@
 # Faultline
 
-Faultline is a terminal companion for Linux developers. It explains failed commands in place with a short summary, a probable cause, and a suggested next step. Use built-in offline rules, a model running on your machine, your own Gemini, OpenAI, or Grok API key, or prepaid Cloudflare inference.
+Faultline explains failed commands on Windows and Linux. It opens an interactive terminal workspace where you can paste an error, review a probable cause, and decide what to do next. Use offline rules, a model running on your machine, or your own Gemini, OpenAI, or Grok API key.
 
 Faultline keeps diagnosis close to the command. It shows its confidence and leaves decisions and fixes to you.
 
 ## Features
 
-- Interactive failure detection for Bash and Zsh.
+- Interactive terminal workspace for diagnosis, API setup, help, and Buy Me a Coffee.
+- Automatic failure prompts for Bash and Zsh on Linux and WSL.
 - Explicit execution with live stdout and stderr, bounded diagnostic capture, and the child’s exit status.
 - Manual diagnosis from an argument, a pipe, or interactive input.
 - Local models through a loopback Chat Completions server.
 - Gemini, OpenAI, Grok, and custom provider support with your own API key.
-- Opt-in Cloudflare Workers AI with prepaid credits purchased through hosted UPI checkout.
 - Compact Rich panels and local, clearable SQLite history.
 
 ## Install
 
-Use Linux and Python 3.11 or newer. From this checkout, install the CLI with [pipx](https://pipx.pypa.io/stable/installation/).
+### Windows x64
+
+In PowerShell, install the built npm tarball from its download location.
+
+~~~powershell
+npm.cmd install -g .\faultline-terminal-0.3.0.tgz
+faultline
+~~~
+
+The npm package bundles the Windows executable. Node.js is required for the npm launcher.
+
+### Linux x64
+
+From the directory containing the Linux release archive, extract and install the standalone binary.
+
+~~~bash
+unpack="$(mktemp -d)"
+tar -xzf faultline-0.3.0-linux-x64.tar.gz -C "$unpack"
+sudo install -m 0755 "$unpack/faultline" /usr/local/bin/faultline
+faultline
+~~~
+
+The Linux binary targets glibc-based distributions. The release build uses Ubuntu 20.04 as its baseline.
+
+### From source
+
+Use Python 3.11 or newer and [pipx](https://pipx.pypa.io/stable/installation/).
 
 ~~~bash
 pipx install .
 faultline version
 ~~~
 
-You can also install into an active virtual environment with `python -m pip install .`. Keep its `bin` directory on `PATH` in shells that should use the hook.
+You can also install into an active virtual environment with `python -m pip install .`.
+
+## Terminal workspace
+
+Run `faultline` in a terminal. **Diagnose** opens a multiline editor for error text. **Use API** configures a direct provider. **Help** lists common workflows. **Buy Me a Coffee** shows the support link and opens it on request.
+
+Use Tab and Shift+Tab to move focus, Enter to activate buttons, or F1–F4 to switch views. Ctrl+Q exits. Run `faultline --help` to see the command-line options.
 
 ## Bash and Zsh setup
 
@@ -72,7 +104,7 @@ $ echo $?
 This example deliberately raises the exception, so it works independently of the installed packages.
 
 ~~~bash
-faultline                          # Show commands and help
+faultline                          # Open the terminal workspace
 faultline run -- python train.py    # Diagnose a failing invocation
 faultline run --passthrough -- vim notes.txt
 printf '%s\n' 'PermissionError: access denied' | faultline diagnose
@@ -83,6 +115,8 @@ faultline history --clear
 ~~~
 
 Put Faultline options before `--` and child arguments after it. For a child expression involving shell builtins, a pipeline, or redirects, explicitly invoke your shell, for example `faultline run -- bash -c 'generate | consume'`. Faultline writes its diagnostic panels to stderr.
+
+On Windows PowerShell, try `faultline run -- cmd.exe /d /c "echo demo failed 1>&2 & exit /b 7"`. Read `$LASTEXITCODE` immediately afterward to see the child's status.
 
 ## Choose an inference provider
 
@@ -107,7 +141,7 @@ Faultline defaults to `http://127.0.0.1:11434/v1/chat/completions`. Set `offline
 
 ### Bring your own API key
 
-Export the key in your shell, choose a Chat Completions model available to your account, then select the provider.
+Open **Use API**, pick a provider and a Chat Completions model available to your account, and paste your API key. Faultline saves the provider and model. The masked key lasts for the current session. Set the matching environment variable to use a key across launches.
 
 | Provider | Default key variable | API documentation |
 | --- | --- | --- |
@@ -121,39 +155,23 @@ faultline config provider gemini
 faultline diagnose --cloud 'PermissionError: permission denied'
 ~~~
 
-The named providers use their official endpoints and the key variables in the table. Your key stays in the environment. Your provider handles usage and billing directly.
+The named providers use their official endpoints. Your provider handles usage and billing directly.
 
 Existing custom endpoints still work through `openai-compatible`. Set `endpoint` to the full Chat Completions URL, specify `model`, and set `api_key_env` when the endpoint requires authentication.
 
-### Buy paid Cloudflare inference
-
-Set `cloud_url` to a deployed Faultline cloud service. The service provides its own price and grant of credits. Purchases are one-time and use Hyperswitch hosted UPI checkout. [Deploy the cloud service](server/README.md)
-
-~~~bash
-faultline config cloud_url https://faultline.example.com
-faultline config provider cloudflare
-faultline cloud buy
-# Open the checkout link on a UPI-capable device and complete payment.
-faultline cloud status
-faultline diagnose --cloud 'PermissionError: permission denied'
-~~~
-
-Each successful paid diagnosis uses one credit. `cloud buy` resumes an existing pending purchase for this installation. `cloud status` verifies the payment on the server and shows available credits. The local access token lives in `$XDG_STATE_HOME/faultline/cloud/` or `~/.local/state/faultline/cloud/` under the service origin. Keep this directory private and back it up if you need the same credits on a new installation.
-
 ### Control what goes online
 
-In a terminal, Faultline shows a redacted preview and asks for consent before cloud diagnosis. Pass `--cloud` to consent for an invocation, including in scripts. Pass `--local` to keep the invocation offline. `faultline config auto_cloud true` gives standing consent and can spend prepaid credits when `cloudflare` is selected. Changing the provider, cloud service, model, custom endpoint, or key reference through the CLI resets standing consent. Review `auto_cloud` when editing the TOML manually.
+The terminal workspace shows a redacted preview for every API request. At the command line, `--cloud` consents for the current invocation and `--local` keeps it offline. `faultline config auto_cloud true` enables standing consent for command-line diagnosis. Changing the provider, model, custom endpoint, or key reference through the CLI resets that setting.
 
 ## Configuration
 
-`faultline config` prints the effective settings and `faultline config KEY VALUE` updates one setting. Faultline creates `$XDG_CONFIG_HOME/faultline/config.toml` on the first change, defaulting to `~/.config/faultline/config.toml` when no absolute XDG path is set.
+`faultline config` prints the effective settings and `faultline config KEY VALUE` updates one setting. On Linux, configuration is stored under `$XDG_CONFIG_HOME/faultline/` or `~/.config/faultline/`. On Windows it defaults to `%APPDATA%\Faultline\`.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `provider` | `"local"` | `local`, `offline`, `gemini`, `openai`, `grok`, `cloudflare`, or `openai-compatible` |
+| `provider` | `"local"` | `local`, `offline`, `gemini`, `openai`, `grok`, or `openai-compatible` |
 | `endpoint` | `""` | Full Chat Completions URL for the custom provider |
 | `offline_endpoint` | `"http://127.0.0.1:11434/v1/chat/completions"` | Loopback URL for a local model server |
-| `cloud_url` | `""` | Origin of the paid Faultline service |
 | `model` | `""` | Model identifier for offline, named, and custom LLM providers |
 | `api_key_env` | `""` | Bearer token environment variable for the custom provider |
 | `auto_detect` | `true` | Prompt after failures detected by the shell hook |
@@ -165,7 +183,7 @@ In a terminal, Faultline shows a redacted preview and asks for consent before cl
 
 Cloud requests are opt-in. Faultline sends the available redacted command text, exit status and bounded output tails. It does not send an environment dump, shell history log, or working directory listing. It masks common credential assignments, headers, tokens, keys, and recognizable secret environment values. Redaction is heuristic. Review the preview before approving sensitive requests, or force local diagnosis.
 
-History stores timestamps, exit statuses, providers, confidence and redacted summaries. Summaries can still contain details derived from your error text. The database lives in `$XDG_STATE_HOME/faultline/history.sqlite3` or `~/.local/state/faultline/history.sqlite3`. `faultline history --clear` deletes all saved diagnoses. Captured streams are buffered in memory and are never saved to the database.
+History stores timestamps, exit statuses, providers, confidence and redacted summaries. Summaries can still contain details derived from your error text. The database lives in `$XDG_STATE_HOME/faultline/history.sqlite3` or `~/.local/state/faultline/history.sqlite3` on Linux and `%LOCALAPPDATA%\Faultline\history.sqlite3` on Windows. `faultline history --clear` deletes all saved diagnoses. Captured streams are buffered in memory.
 
 Faultline never runs suggested fixes, elevates permissions, or adds telemetry. `init` explicitly installs user-level startup hooks. No background service is required.
 
@@ -174,10 +192,10 @@ Faultline never runs suggested fixes, elevates permissions, or adds telemetry. `
 | Component | Responsibility |
 | --- | --- |
 | `faultline/cli.py` | Typer commands, consent, and Rich rendering |
+| `faultline/tui.py` | Keyboard and mouse navigation, terminal editor, API setup, and request review |
 | `faultline/config.py` | Validated TOML configuration and private file writes |
 | `faultline/core.py` | Diagnostic data, redaction, and offline rules |
 | `faultline/llm.py` | Provider contract, HTTP client, and response validation |
-| `faultline/cloud.py`, `server/` | Prepaid checkout and Cloudflare inference service |
 | `faultline/shell.py`, `shell/` | Shell installation, command execution, and stream capture |
 | `faultline/storage.py` | SQLite history and retention |
 
@@ -191,7 +209,16 @@ python -m pytest -q
 python -m build
 ~~~
 
-Run the suite on Linux with Bash and Zsh on `PATH` to exercise both interactive hooks. Tests use temporary configuration, history, and pseudo-terminals. Inference tests use HTTPX mocks and need no API credentials. Run `node --test server/worker.test.mjs` with Node.js 22+ to exercise checkout and credit accounting with SQLite and mocked external services.
+Run the suite on Linux with Bash and Zsh on `PATH` to exercise both interactive hooks. The Windows suite checks the launcher and command capture. Tests use temporary configuration, history, and mocked inference.
+
+Build standalone packages on their target operating system with Python 3.11 or newer.
+
+~~~bash
+python -m pip install -e '.[standalone]'
+python scripts/build_standalone.py
+~~~
+
+On Windows, run `npm.cmd pack --pack-destination dist` after the standalone build. On Linux, the build writes the installable release archive to `dist/`. The terminal workspace and npm metadata use the supplied Buy Me a Coffee homepage. For a release that sends supporters to a specific creator, set the creator page URL in `faultline/tui.py` and `package.json`.
 
 ## Known limitations
 
@@ -199,13 +226,12 @@ Run the suite on Linux with Bash and Zsh on `PATH` to exercise both interactive 
 - Capture mode pipes stdout and stderr separately and inherits stdin. Programs may buffer output or change behavior when they see a pipe. For editors, pagers, and interactive programs with terminal-specific output, use `--passthrough`. Output that goes directly to the terminal or is redirected by the child cannot be captured.
 - Capture retains up to 8 KiB of each stream and is intended for foreground commands. Use passthrough for commands that leave descendants using inherited output streams.
 - The original command output is streamed as-is. Redaction applies to diagnosis and transmission. Local rules recognize a limited set of errors, and cloud responses may be wrong. Suggested fixes are unverified.
-- Faultline is supported on Linux. Live cloud behavior depends on your configured model, endpoint, and account.
+- The standalone npm package targets Windows x64. Automatic shell hooks are available on Linux and WSL.
 
 ## Roadmap
 
 - Expand offline patterns using reproducible Linux developer errors.
 - Evaluate optional PTY capture for programs that need a terminal on stdout and stderr.
-- Add package distribution after installation and shell compatibility are exercised across more Linux distributions.
 
 ## Contribute
 
