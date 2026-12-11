@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "faultline"
 version = "0.2.0"
-description = "Terminal-native command failure diagnosis for Linux"
+description = "Terminal-native command failure diagnosis for Windows and Linux"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "MIT"
@@ -13,6 +13,7 @@ license-files = ["LICENSE"]
 keywords = ["terminal", "diagnostics", "bash", "zsh"]
 classifiers = [
     "Environment :: Console",
+    "Operating System :: Microsoft :: Windows",
     "Operating System :: POSIX :: Linux",
     "Programming Language :: Python :: 3 :: Only",
 ]

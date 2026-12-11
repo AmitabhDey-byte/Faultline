@@ -2,9 +2,12 @@ import os
 import selectors
 import shlex
 import signal
+import sys
+import time
+from contextlib import contextmanager
 from importlib.resources import files
 from pathlib import Path
-from subprocess import PIPE, Popen
+from subprocess import PIPE, Popen, TimeoutExpired, list2cmdline
 from typing import BinaryIO, Literal
 
 from .config import ConfigError, config_path, write_private
@@ -13,8 +16,6 @@ from .core import CAPTURE_LIMIT
 Shell = Literal["bash", "zsh"]
 _START = b"# >>> Faultline >>>"
 _END = b"# <<< Faultline <<<"
-_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT)
-_TTY_SIGNALS = (signal.SIGINT, signal.SIGQUIT)
 _SI_KERNEL = 128
 
 
@@ -90,7 +91,55 @@ def read_tail(stream: BinaryIO) -> str:
     return tail.text()
 
 
+def format_command(argv: list[str]) -> str:
+    return list2cmdline(argv) if os.name == "nt" else shlex.join(argv)
+
+
+@contextmanager
+def external_launch():
+    bundle = getattr(sys, "_MEIPASS", None)
+    if not bundle:
+        yield None
+    elif os.name == "nt":
+        import ctypes
+
+        set_directory = ctypes.windll.kernel32.SetDllDirectoryW
+        set_directory(None)
+        try:
+            yield None
+        finally:
+            set_directory(str(bundle))
+    else:
+        env = os.environ.copy()
+        original = env.pop("LD_LIBRARY_PATH_ORIG", None)
+        if original is None:
+            env.pop("LD_LIBRARY_PATH", None)
+        else:
+            env["LD_LIBRARY_PATH"] = original
+        yield env
+
+
+def _spawn(argv: list[str], capture: bool) -> Popen[bytes]:
+    output = PIPE if capture else None
+    with external_launch() as env:
+        return Popen(argv, stdout=output, stderr=output, env=env)
+
+
+def _write_output(fd: int, data: bytes) -> bool:
+    try:
+        remaining = memoryview(data)
+        while remaining:
+            remaining = remaining[os.write(fd, remaining):]
+        return True
+    except BrokenPipeError:
+        return False
+
+
 def execute(argv: list[str], *, capture: bool) -> tuple[int, str | None, str | None]:
+    if os.name == "nt":
+        return _execute_windows(argv, capture)
+    signals = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT)
+    tty_signals = (signal.SIGINT, signal.SIGQUIT)
     child: Popen[bytes] | None = None
     pending: list[int] = []
     previous = {}
@@ -103,11 +152,10 @@ def execute(argv: list[str], *, capture: bool) -> tuple[int, str | None, str | N
             child.send_signal(number)
 
     try:
-        for number in _SIGNALS:
+        for number in signals:
             previous[number] = signal.signal(number, forward)
-        output = PIPE if capture else None
-        with Popen(argv, stdout=output, stderr=output) as child:
-            mask = signal.pthread_sigmask(signal.SIG_BLOCK, _SIGNALS)
+        with _spawn(argv, capture) as child:
+            mask = signal.pthread_sigmask(signal.SIG_BLOCK, signals)
             for number in pending:
                 child.send_signal(number)
             stdout, stderr = Tail(), Tail()
@@ -119,9 +167,9 @@ def execute(argv: list[str], *, capture: bool) -> tuple[int, str | None, str | N
                     exited = child.poll() is not None
                     has_streams = bool(readable.get_map())
                     wait = 0.0 if exited or has_streams else 0.1
-                    received = signal.sigtimedwait(_SIGNALS, wait)
+                    received = signal.sigtimedwait(signals, wait)
                     # The terminal already delivered its interrupt to the child's process group.
-                    if received and not (received.si_code == _SI_KERNEL and received.si_signo in _TTY_SIGNALS):
+                    if received and not (received.si_code == _SI_KERNEL and received.si_signo in tty_signals):
                         child.send_signal(received.si_signo)
                     events = readable.select(0 if exited else 0.05) if has_streams else ()
                     for key, _ in events:
@@ -135,11 +183,7 @@ def execute(argv: list[str], *, capture: bool) -> tuple[int, str | None, str | N
                                 break
                             if data:
                                 tail.append(data)
-                                try:
-                                    remaining = memoryview(data)
-                                    while remaining:
-                                        remaining = remaining[os.write(fd, remaining):]
-                                except BrokenPipeError:
+                                if not _write_output(fd, data):
                                     data = b""
                             if not data:
                                 readable.unregister(key.fileobj)
@@ -153,3 +197,56 @@ def execute(argv: list[str], *, capture: bool) -> tuple[int, str | None, str | N
             signal.pthread_sigmask(signal.SIG_SETMASK, mask)
         for number, handler in previous.items():
             signal.signal(number, handler)
+
+
+def _execute_windows(argv: list[str], capture: bool) -> tuple[int, str | None, str | None]:
+    from _winapi import PeekNamedPipe
+    from msvcrt import get_osfhandle, setmode
+
+    with _spawn(argv, capture) as child:
+        modes = {}
+        try:
+            if child.stdout is None or child.stderr is None:
+                return child.wait(), None, None
+            stdout, stderr = Tail(), Tail()
+            streams = {1: (child.stdout, stdout), 2: (child.stderr, stderr)}
+            for fd in streams:
+                modes[fd] = setmode(fd, os.O_BINARY)
+            while streams:
+                exited = child.poll() is not None
+                advanced = False
+                for fd, (stream, tail) in list(streams.items()):
+                    # Anonymous Windows pipes cannot be waited on with selectors.
+                    for _ in range(32 if exited else 1):
+                        try:
+                            available, _ = PeekNamedPipe(get_osfhandle(stream.fileno()), 0)
+                        except BrokenPipeError:
+                            stream.close()
+                            del streams[fd]
+                            break
+                        if not available:
+                            break
+                        data = os.read(stream.fileno(), min(65536, available))
+                        if not data:
+                            break
+                        advanced = True
+                        tail.append(data)
+                        if not _write_output(fd, data):
+                            stream.close()
+                            del streams[fd]
+                            break
+                if exited:
+                    break
+                if not advanced:
+                    time.sleep(0.01)
+            return child.wait(), stdout.text(), stderr.text()
+        except KeyboardInterrupt:
+            try:
+                child.wait(timeout=2)
+            except TimeoutExpired:
+                child.terminate()
+                child.wait()
+            return 130, None, None
+        finally:
+            for fd, mode in modes.items():
+                setmode(fd, mode)

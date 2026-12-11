@@ -1,5 +1,4 @@
 import os
-import shlex
 import signal
 import sqlite3
 import sys
@@ -19,7 +18,7 @@ from .core import COMMAND_LIMIT, Failure, diagnosis_text, preview_text, redact
 from .llm import analyze
 
 app = typer.Typer(
-    help="Explain failed Linux terminal commands.",
+    help="Explain failed terminal commands.",
     add_completion=False,
     pretty_exceptions_show_locals=False,
 )
@@ -44,7 +43,7 @@ def confirm(question: str, *, default: bool = False) -> bool:
     if not sys.stderr.isatty():
         return False
     try:
-        with open("/dev/tty", encoding="utf-8", errors="replace") as tty:
+        with open("CONIN$" if os.name == "nt" else "/dev/tty", encoding="utf-8", errors="replace") as tty:
             terminal.print(f"{question} [{'Y/n' if default else 'y/N'}] ", end="")
             answer = tty.readline()
     except (OSError, KeyboardInterrupt):
@@ -97,6 +96,8 @@ def init(
 ) -> None:
     """Install the interactive shell hook for your user."""
     with checked():
+        if not sys.platform.startswith("linux"):
+            raise ConfigError("shell hooks are available in Bash and Zsh on Linux and WSL")
         if shell_name is None:
             chosen = shell.active_shell()
         elif shell_name == "bash":
@@ -131,8 +132,8 @@ def run(
     passthrough: Annotated[bool, typer.Option("--passthrough", help="Inherit terminal streams. Diagnose from status only.")] = False,
 ) -> None:
     """Run a command and diagnose a failure while streaming its output."""
-    if not sys.platform.startswith("linux"):
-        warn("faultline run is supported on Linux")
+    if os.name != "nt" and not sys.platform.startswith("linux"):
+        warn("faultline run is supported on Linux and Windows")
         raise typer.Exit(2)
     try:
         status, stdout, stderr = shell.execute(argv, capture=not passthrough)
@@ -142,7 +143,10 @@ def run(
     except OSError as error:
         status, stdout, stderr = 126, None, error.strerror or "could not execute the command"
         warn(redact(stderr))
-    if status < 0:
+    if os.name == "nt":
+        if status in {130, 0xC000013A, -1073741510}:
+            raise typer.Exit(130)
+    elif status < 0:
         number = -status
         if number != signal.SIGKILL:
             signal.signal(number, signal.SIG_DFL)
@@ -150,7 +154,7 @@ def run(
         raise typer.Exit(128 + number)
     if status:
         try:
-            command = shlex.join(argv)
+            command = shell.format_command(argv)
             show_diagnosis(Failure(command, status, stdout, stderr), resolve_settings(), cloud)
         except KeyboardInterrupt:
             pass
@@ -212,7 +216,7 @@ def version() -> None:
 
 @app.command("_hook", hidden=True)
 def hook(status: int) -> None:
-    if not sys.stderr.isatty() or not 1 <= status <= 255:
+    if not sys.platform.startswith("linux") or not sys.stderr.isatty() or not 1 <= status <= 255:
         return
     try:
         settings = load_settings()

@@ -15,12 +15,12 @@ import pytest
 from faultline.config import config_path
 from faultline.shell import execute, install
 
-pytestmark = pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux terminal integration")
+linux_only = pytest.mark.skipif(not sys.platform.startswith("linux"), reason="Linux terminal integration")
 
 if sys.platform.startswith("linux"):
     import pty
 
-CLI = Path(sys.executable).with_name("faultline")
+CLI = Path(sys.executable).with_name("faultline.exe" if os.name == "nt" else "faultline")
 
 
 @pytest.fixture(autouse=True)
@@ -39,6 +39,7 @@ def invoke(*args):
 
 
 @pytest.mark.parametrize("shell_name", ["bash", "zsh"])
+@linux_only
 def test_install_idempotent_and_preserves_user_rc(shell_name):
     rc = Path.home() / f".{shell_name}rc"
     rc.write_bytes(b"# Existing setup\nexport FOO=bar")
@@ -76,6 +77,7 @@ def test_missing_executable():
     assert "Command not found" in result.stderr
 
 
+@linux_only
 def test_run_propagates_signal_termination():
     result = invoke("run", "--", sys.executable, "-c",
                     "import os, signal; os.kill(os.getpid(), signal.SIGTERM)")
@@ -83,6 +85,7 @@ def test_run_propagates_signal_termination():
     assert result.stderr == ""
 
 
+@linux_only
 def test_run_forwards_wrapper_directed_signal():
     with subprocess.Popen(
         [str(CLI), "run", "--", sys.executable, "-u", "-c", "import time; print('ready'); time.sleep(30)"],
@@ -148,6 +151,7 @@ def shell_command(shell_name, rc):
 
 
 @pytest.mark.parametrize("shell_name", ["bash", "zsh"])
+@linux_only
 def test_interactive_hook_status_existing_hooks_and_recursion(shell_name):
     rc = Path.home() / f".{shell_name}rc"
     command = shell_command(shell_name, rc)
@@ -190,6 +194,7 @@ def test_interactive_hook_status_existing_hooks_and_recursion(shell_name):
 
 
 @pytest.mark.parametrize("shell_name", ["bash", "zsh"])
+@linux_only
 def test_hook_is_inert_in_noninteractive_shell(shell_name):
     binary = shutil.which(shell_name)
     if binary is None:
@@ -202,6 +207,7 @@ def test_hook_is_inert_in_noninteractive_shell(shell_name):
     assert (result.returncode, result.stdout, result.stderr) == (1, b"", b"")
 
 
+@linux_only
 def test_passthrough_preserves_terminal_file_descriptors():
     command = [str(CLI), "run", "--passthrough", "--", sys.executable,
                "-c", "import os; print('tty:', *(os.isatty(n) for n in (0, 1, 2)))"]
@@ -209,6 +215,7 @@ def test_passthrough_preserves_terminal_file_descriptors():
         assert b"tty: True True True" in read_until(fd, b"tty: True True True")
 
 
+@linux_only
 def test_foreground_stdin_and_ctrl_c(monkeypatch):
     monkeypatch.setenv("PS1", "READY> ")
     child = "import time; print('GOT=' + input('\\nInput> '), flush=True); time.sleep(30)"

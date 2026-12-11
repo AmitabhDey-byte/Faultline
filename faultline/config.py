@@ -134,7 +134,15 @@ class Settings(BaseModel):
 
 def app_dir(variable: str, default: str) -> Path:
     base = Path(os.environ.get(variable, ""))
-    return (base if base.is_absolute() else Path.home() / default) / "faultline"
+    if base.is_absolute():
+        return base / "faultline"
+    if os.name == "nt":
+        roaming = variable == "XDG_CONFIG_HOME"
+        base = Path(os.environ.get("APPDATA" if roaming else "LOCALAPPDATA", ""))
+        if not base.is_absolute():
+            base = Path.home() / "AppData" / ("Roaming" if roaming else "Local")
+        return base / "Faultline"
+    return Path.home() / default / "faultline"
 
 
 def config_path() -> Path:
