@@ -1,17 +1,17 @@
 Package: faultline
 Architecture: amd64
-Version: 0.3.5
+Version: 0.3.6
 Priority: optional
 Section: utils
 Maintainer: AmitabhDey-byte <amitabhdey101@gmail.com>
-Installed-Size: 22542
+Installed-Size: 22558
 Depends: libc6 (>= 2.31), zlib1g
-Filename: ./faultline_0.3.5_amd64.deb
-Size: 22812036
-MD5sum: 131534fc79e37393e40a079f6b9aa48e
-SHA1: 230aa498334a680e345416c55c26229b8aac22f0
-SHA256: c5a524ef9de27c8cb2e1ae5ed7e006a763fc0415b9bde742b14657e3f4e9b3e5
-SHA512: f9fa275307deaa9defd1fcc1815a38309a9597c1f9b90aec1985059ab3a16866148f387f54949d9bac94a05441ed23111b582784b8ad974652c6d381090c170d
+Filename: ./faultline_0.3.6_amd64.deb
+Size: 22828406
+MD5sum: d1b89f005b7a260d84f86eace89d2071
+SHA1: aeee387a1168097a5128f28c09113887b4f92a7e
+SHA256: 10d8b0e4bda5246f02314272d91973309d051be0cba8923046a9b22fe79c5506
+SHA512: 54ba47a954c24e7313ed9632565b1aedc24063e1f63f9254dc5a502ed0cef71c45dae3c4fd6ef84c77fbb33fcd31ed9913e2040b4b98b72927ba721ff196910b
 Homepage: https://github.com/AmitabhDey-byte/Faultline
 Description: Interactive terminal diagnostics
  Faultline explains failed commands using offline rules, a local model,
