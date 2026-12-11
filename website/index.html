@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#09090b" />
+    <meta name="description" content="Faultline is an open-source diagnostic tool for failed terminal commands. Get a probable cause and a suggested fix with offline rules, local models, or your own API key." />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="Faultline — Understand the failure" />
+    <meta property="og:description" content="Your terminal knows what failed. Faultline knows why." />
+    <meta name="twitter:card" content="summary" />
+    <link rel="icon" type="image/svg+xml" href="/faultline.svg" />
+    <title>Faultline — Understand the failure</title>
+    <script>
+      try {
+        const theme = localStorage.getItem('faultline-theme');
+        if (theme === 'light' || theme === 'dark') document.documentElement.dataset.theme = theme;
+      } catch {}
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>
