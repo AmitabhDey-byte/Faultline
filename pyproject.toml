@@ -3,8 +3,8 @@ requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
 
 [project]
-name = "faultline"
-version = "0.2.0"
+name = "faultline-terminal"
+version = "0.3.0"
 description = "Interactive terminal diagnostics for Windows and Linux"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -27,6 +27,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["build>=1.2,<2", "pytest>=8,<10"]
+standalone = ["pyinstaller>=6.18,<7"]
 
 [project.scripts]
 faultline = "faultline.cli:main"
@@ -38,7 +39,7 @@ packages = ["faultline"]
 shell = "faultline/shell"
 
 [tool.hatch.build.targets.sdist]
-include = ["/faultline", "/shell", "/tests", "/README.md", "/LICENSE", "/pyproject.toml"]
+include = ["/faultline", "/shell", "/scripts", "/tests", "/README.md", "/LICENSE", "/pyproject.toml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
