@@ -70,7 +70,10 @@ def test_api_setup_preview_cancel_and_send(monkeypatch):
         requests.append(request)
         assert request.headers["Authorization"] == f"Bearer {secret}"
         messages = json.loads(request.content)["messages"]
-        assert json.loads(messages[1]["content"])["stderr"] == "Error with [REDACTED]"
+        context = json.loads(messages[1]["content"])
+        assert "[REDACTED REMOTE URL]" in context["stderr"]
+        assert context["git"]["remote_access"] == "authentication_failed"
+        assert secret not in messages[1]["content"]
         return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(model_result)}}]})
 
     monkeypatch.setattr(llm, "OpenAICompatible", lambda settings: OpenAICompatible(
@@ -103,15 +106,20 @@ def test_api_setup_preview_cancel_and_send(monkeypatch):
             settings = load_settings()
             assert (settings.provider, settings.model, settings.auto_cloud) == ("gemini", "demo-model", False)
             await pilot.press("f2")
-            app.query_one("#editor", TextArea).text = f"Error with {secret}"
+            app.query_one("#editor", TextArea).text = (
+                f"fatal: Authentication failed for 'https://git:{secret}@example.invalid/repo'"
+            )
             await pilot.click("#review-api")
+            await app.workers.wait_for_complete()
             await pilot.pause()
             assert isinstance(app.screen, tui.RequestReview)
             assert secret not in app.screen.preview.plain
+            assert "Git context" in app.screen.preview.plain
             assert app.screen.query_one("#cancel").has_focus
             await pilot.press("escape")
             assert requests == []
             await pilot.click("#review-api")
+            await app.workers.wait_for_complete()
             await pilot.pause()
             await pilot.press("tab")
             assert app.screen.query_one("#send").has_focus
@@ -126,7 +134,9 @@ def test_api_setup_preview_cancel_and_send(monkeypatch):
     if sys.platform.startswith("linux"):
         key_path = config_path().with_name("gemini.key")
         assert key_path.stat().st_mode & 0o777 == 0o600
-        response = CliRunner().invoke(cli_app, ["diagnose", "--cloud", f"Error with {secret}"])
+        response = CliRunner().invoke(cli_app, [
+            "diagnose", "--cloud", f"fatal: Authentication failed for 'https://git:{secret}@example.invalid/repo'",
+        ])
         assert response.exit_code == 0, response.output
         assert "Provider: Gemini" in response.output
         assert secret not in response.output
