@@ -1,6 +1,7 @@
 import os
 import selectors
 import shlex
+import shutil
 import signal
 import sys
 import time
@@ -47,7 +48,19 @@ def hook_code(shell: Shell) -> str:
     return resource.read_text(encoding="utf-8")
 
 
-def install(shell: Shell, rc: Path | None = None) -> Path:
+def launcher_path() -> str:
+    entrypoint = Path(sys.argv[0])
+    if entrypoint.name == "faultline":
+        return str(entrypoint.absolute())
+    installed = Path(sys.executable).with_name("faultline")
+    if installed.is_file():
+        return str(installed.absolute())
+    if found := shutil.which("faultline"):
+        return found
+    raise ConfigError("the faultline launcher is missing")
+
+
+def install(shell: Shell, rc: Path | None = None, *, executable: str = "faultline") -> Path:
     if rc is None:
         rc = (Path.home() / ".bashrc" if shell == "bash"
               else Path(os.environ.get("ZDOTDIR") or Path.home()) / ".zshrc")
@@ -66,7 +79,8 @@ def install(shell: Shell, rc: Path | None = None) -> Path:
     if rc == script.resolve():
         raise ConfigError("choose a startup file distinct from Faultline’s installed shell hook")
     write_private(script, hook_code(shell))
-    source = f"[[ ! -r {shlex.quote(str(script))} ]] || source {shlex.quote(str(script))}"
+    script_arg = shlex.quote(str(script))
+    source = f"[[ ! -r {script_arg} ]] || source {script_arg} {shlex.quote(executable)}"
     block = b"\n".join((_START, os.fsencode(source), _END, b""))
     if _START in markers:
         start, end = markers.index(_START), markers.index(_END)

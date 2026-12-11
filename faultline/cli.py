@@ -122,7 +122,7 @@ def init(
         if not sys.platform.startswith("linux"):
             raise ConfigError("shell hooks are available in Bash and Zsh on Linux and WSL")
         chosen = shell.select_shell(shell_name)
-        path = shell.install(chosen, rc)
+        path = shell.install(chosen, rc, executable=shell.launcher_path())
         output.print(f"Faultline is configured in {path}. Open a new {chosen} session to activate it.")
 
 
@@ -138,7 +138,10 @@ def open_shell(
             raise ConfigError("this terminal session already captures output")
         from . import terminal_session
 
-        raise typer.Exit(terminal_session.run(shell.select_shell(shell_name), sys.argv[0]))
+        chosen = shell.select_shell(shell_name)
+        executable = shell.launcher_path()
+        output.print("Faultline shell is active. Type exit to return.")
+        raise typer.Exit(terminal_session.run(chosen, executable))
 
 
 @app.command()

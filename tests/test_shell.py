@@ -49,6 +49,7 @@ def test_install_idempotent_and_preserves_user_rc(shell_name):
     written = rc.read_text()
     assert written.startswith("# Existing setup\nexport FOO=bar\n")
     assert written.count("# >>> Faultline >>>") == 1
+    assert shlex.quote(str(CLI)) in written
     assert rc.stat().st_mode & 0o777 == 0o640
     script = config_path().parent / f"{shell_name}.sh"
     assert script.stat().st_mode & 0o777 == 0o600
@@ -213,17 +214,21 @@ def test_faultline_shell_diagnoses_terminal_output(shell_name):
     if shutil.which(shell_name) is None:
         pytest.skip(f"{shell_name} is not on PATH")
     rc = Path.home() / f".{shell_name}rc"
-    rc.write_text("PS1='READY> '\nunset HISTFILE\n")
+    rc.write_text("PS1='READY> '\nunset HISTFILE\n" + ("HISTCONTROL=ignoreboth\n" if shell_name == "bash" else ""))
     command = [str(CLI), "shell", "--shell", shell_name]
     with terminal_session(command) as fd:
         read_until(fd, b"READY> ")
         fail = shlex.join([sys.executable, "-c", "open('missing-invoice.json')"])
-        os.write(fd, fail.encode() + b"\n")
-        shown = read_until(fd, b"Ask Faultline to explain? [Y/n]")
-        assert b"FileNotFoundError" in shown
+        for _ in range(2):
+            os.write(fd, fail.encode() + b"\n")
+            shown = read_until(fd, b"Ask Faultline to explain? [Y/n]")
+            assert b"FileNotFoundError" in shown
+            os.write(fd, b"\n")
+            diagnosed = read_until(fd, b"READY> ")
+            assert b"A required path could not be found." in diagnosed
+
         os.write(fd, b"\n")
-        diagnosed = read_until(fd, b"READY> ")
-        assert b"A required path could not be found." in diagnosed
+        assert b"Ask Faultline" not in read_until(fd, b"READY> ")
 
         os.write(fd, b"(exit 17)\n")
         read_until(fd, b"Ask Faultline to explain? [Y/n]")
