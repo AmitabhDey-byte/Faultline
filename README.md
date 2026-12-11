@@ -80,6 +80,8 @@ Use Tab and Shift+Tab to move focus, Enter to activate buttons, or F1–F4 to sw
 
 On Linux and WSL, run `faultline shell` to open a shell with automatic failure diagnosis and output capture. Run your commands normally inside it. You can choose Bash or Zsh with `faultline shell --shell bash` or `faultline shell --shell zsh`. Type `exit` to return to your original shell.
 
+Run `faultline init --shell bash --capture` to enable output capture in new interactive Bash terminals. Existing terminals can load the updated startup files with `exec bash -l`. Run `faultline init --shell bash --no-capture` to return to status-only startup hooks. To bypass capture for a single Bash session, launch it with `FAULTLINE_NO_CAPTURE=1 bash -l`.
+
 To add the failure prompt to your existing shell startup file, run one of these commands.
 
 ~~~bash
@@ -166,19 +168,19 @@ Faultline defaults to `http://127.0.0.1:11434/v1/chat/completions`. Set `offline
 
 Open **Use API**, pick a provider and a Chat Completions model available to your account, and paste your API key. Faultline saves the provider and model. On Linux, it stores the key in a `0600` file named `<provider>.key` in the Faultline configuration directory so the shell and CLI can use it. Delete that file to forget the saved key. On Windows, the key entered in the UI lasts for the current session. You can also supply a key through the matching environment variable.
 
-| Provider | Default key variable | API documentation |
-| --- | --- | --- |
-| `gemini` | `GEMINI_API_KEY` | [Gemini API](https://ai.google.dev/gemini-api/docs/openai) |
-| `openai` | `OPENAI_API_KEY` | [OpenAI API](https://platform.openai.com/docs/api-reference/chat/create) |
-| `grok` | `XAI_API_KEY` | [Grok API](https://grok.com/product/api/chat) |
+| Provider | Suggested model | Default key variable | API documentation |
+| --- | --- | --- | --- |
+| `gemini` | `gemini-3.5-flash-lite` | `GEMINI_API_KEY` | [Gemini API](https://aistudio.google.com/docs/models/gemini-3.5-flash-lite) |
+| `openai` | `gpt-6-luna` | `OPENAI_API_KEY` | [OpenAI API](https://developers.openai.com/api/docs/models/gpt-6-luna) |
+| `grok` | `grok-4.3` | `XAI_API_KEY` | [Grok API](https://docs.grok.com/developers/models/grok-4.3) |
 
 ~~~bash
-faultline config model MODEL_ID
+faultline config model gemini-3.5-flash-lite
 faultline config provider gemini
 faultline diagnose --cloud 'PermissionError: permission denied'
 ~~~
 
-The named providers use their official endpoints. Your provider handles usage and billing directly.
+Gemini, OpenAI, and Grok stream responses. Faultline shows when answer text starts arriving and displays the diagnosis after validating it. The suggested Grok model disables reasoning and GPT-6 Luna uses low reasoning effort. Your provider handles usage and billing directly.
 
 Existing custom endpoints still work through `openai-compatible`. Set `endpoint` to the full Chat Completions URL, specify `model`, and set `api_key_env` when the endpoint requires authentication.
 
@@ -199,7 +201,7 @@ The terminal workspace shows a redacted preview for every API request. At the co
 | `api_key_env` | `""` | Bearer token environment variable for the custom provider |
 | `auto_detect` | `true` | Prompt after failures detected by the shell hook |
 | `auto_cloud` | `false` | Grant standing cloud consent for diagnoses |
-| `timeout` | `12.0` | HTTP timeout in seconds per network operation, greater than zero and up to 120 |
+| `timeout` | `30.0` | HTTP timeout in seconds per network operation or wait for the next response chunk, greater than zero and up to 120 |
 | `history_limit` | `50` | Maximum retained diagnoses, up to 10,000. Set to `0` to disable and clear history. |
 
 ## Privacy and security

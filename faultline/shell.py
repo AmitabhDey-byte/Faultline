@@ -17,6 +17,8 @@ from .core import CAPTURE_LIMIT
 Shell = Literal["bash", "zsh"]
 _START = b"# >>> Faultline >>>"
 _END = b"# <<< Faultline <<<"
+_CAPTURE = b"# >>> Faultline automatic capture >>>", b"# <<< Faultline automatic capture <<<"
+_LOGIN = b"# >>> Faultline login hook >>>", b"# <<< Faultline login hook <<<"
 _SI_KERNEL = 128
 
 
@@ -60,37 +62,87 @@ def launcher_path() -> str:
     raise ConfigError("the faultline launcher is missing")
 
 
-def install(shell: Shell, rc: Path | None = None, *, executable: str = "faultline") -> Path:
+def install(
+    shell: Shell, rc: Path | None = None, *, executable: str = "faultline", capture: bool | None = None,
+) -> Path:
+    if capture is not None and (shell != "bash" or rc is not None):
+        raise ConfigError("automatic capture uses Bash's standard startup files")
     if rc is None:
         rc = (Path.home() / ".bashrc" if shell == "bash"
               else Path(os.environ.get("ZDOTDIR") or Path.home()) / ".zshrc")
     rc = rc.expanduser().resolve()
-    try:
-        original = rc.read_bytes()
-    except FileNotFoundError:
-        original = b""
-    lines = original.splitlines(keepends=True)
-    markers = [line.rstrip(b"\r\n") for line in lines]
-    if markers.count(_START) != markers.count(_END) or markers.count(_START) > 1:
-        raise ConfigError("the Faultline block in the shell startup file is incomplete or duplicated")
-    if _START in markers and markers.index(_START) > markers.index(_END):
-        raise ConfigError("the Faultline block in the shell startup file is out of order")
     script = (config_path().parent / f"{shell}.sh").absolute()
     if rc == script.resolve():
         raise ConfigError("choose a startup file distinct from Faultline’s installed shell hook")
-    write_private(script, hook_code(shell))
     script_arg = shlex.quote(str(script))
-    source = f"[[ ! -r {script_arg} ]] || source {script_arg} {shlex.quote(executable)}"
-    block = b"\n".join((_START, os.fsencode(source), _END, b""))
-    if _START in markers:
-        start, end = markers.index(_START), markers.index(_END)
-        updated = b"".join(lines[:start]) + block + b"".join(lines[end + 1:])
+    launch_arg = shlex.quote(executable)
+    source = f"[[ ! -r {script_arg} ]] || source {script_arg} {launch_arg}"
+    original = _read_startup(rc)
+    updated = _edit_block(original, (_START, _END), source)
+    if capture is not None:
+        launch = _capture_startup(launch_arg, login=False) if capture else ""
+        updated = _edit_block(updated, _CAPTURE, launch, prepend=True)
+    edits = [(rc, original, updated)]
+    if capture is not None:
+        profiles = [Path.home() / name for name in (".bash_profile", ".bash_login", ".profile")]
+        readable = [path for path in profiles if path.is_file() and os.access(path, os.R_OK)]
+        active = (readable or profiles[-1:])[0].resolve()
+        targets = (active,) if capture else tuple(dict.fromkeys(path.resolve() for path in readable))
+        for profile in targets:
+            if profile == rc or profile == script.resolve():
+                raise ConfigError("choose separate Bash login and interactive startup files")
+            original = _read_startup(profile)
+            launch = _capture_startup(launch_arg, login=True) if capture else ""
+            updated = _edit_block(original, _CAPTURE, launch, prepend=True)
+            login_hook = 'if [ -n "${BASH_VERSION-}" ]; then\n    ' + source + '\nfi'
+            edits.append((profile, original, _edit_block(updated, _LOGIN, login_hook if capture else "")))
+    write_private(script, hook_code(shell))
+    for path, original, updated in edits:
         if updated != original:
-            rc.write_bytes(updated)
-    else:
-        with rc.open("ab") as file:
-            file.write((b"\n" if original and not original.endswith(b"\n") else b"") + block)
+            path.write_bytes(updated)
     return rc
+
+
+def _read_startup(path: Path) -> bytes:
+    try:
+        return path.read_bytes()
+    except FileNotFoundError:
+        return b""
+
+
+def _edit_block(original: bytes, boundaries: tuple[bytes, bytes], content: str, *, prepend: bool = False) -> bytes:
+    start, end = boundaries
+    block = b"\n".join((start, os.fsencode(content), end, b"")) if content else b""
+    lines = original.splitlines(keepends=True)
+    markers = [line.rstrip(b"\r\n") for line in lines]
+    if markers.count(start) != markers.count(end) or markers.count(start) > 1:
+        raise ConfigError("the Faultline block in the shell startup file is incomplete or duplicated")
+    if start in markers:
+        begin, finish = markers.index(start), markers.index(end)
+        if begin > finish:
+            raise ConfigError("the Faultline block in the shell startup file is out of order")
+        return b"".join(lines[:begin]) + block + b"".join(lines[finish + 1:])
+    if not block:
+        return original
+    if prepend:
+        if original.startswith(b"#!"):
+            first, _, remainder = original.partition(b"\n")
+            return first + b"\n" + block + remainder
+        return block + original
+    return original + (b"\n" if original and not original.endswith(b"\n") else b"") + block
+
+
+def _capture_startup(executable: str, *, login: bool) -> str:
+    login_test = "shopt -q login_shell" if login else "! shopt -q login_shell"
+    login_flag = " --login" if login else ""
+    return (
+        'if [ -n "${BASH_VERSION-}" ] &&\n'
+        '   [[ $- == *i* && -t 0 && -t 1 && -t 2 &&\n'
+        '      -z ${BASH_EXECUTION_STRING+x} && -z ${FAULTLINE_TERMINAL_SESSION-} &&\n'
+        f'      -z ${{FAULTLINE_NO_CAPTURE-}} && -x {executable} ]] && {login_test}; then\n'
+        f'    exec {executable} shell --shell bash{login_flag}\n'
+        'fi'
+    )
 
 
 class Tail:

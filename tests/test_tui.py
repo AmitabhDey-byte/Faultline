@@ -37,7 +37,7 @@ def test_launcher_navigation_offline_diagnosis_and_coffee(monkeypatch, size):
             assert app.query_one("#open-coffee").has_focus
             assert opened == []
             await pilot.press("enter")
-            assert opened == ["https://buymeacoffee.com/"]
+            assert opened == [tui.COFFEE_URL]
             await pilot.press("f2")
             app.query_one("#editor", TextArea).text = "FileNotFoundError: sample.txt"
             await pilot.click("#analyze")
@@ -75,6 +75,7 @@ def test_api_setup_preview_cancel_and_send(monkeypatch):
         app = tui.FaultlineApp(Settings())
         async with app.run_test(size=(86, 26)) as pilot:
             await pilot.press("f3")
+            assert app.query_one("#model", Input).value == "gemini-3.5-flash-lite"
             app.query_one("#model", Input).value = "demo-model"
             key = app.query_one("#api-key", Input)
             assert key.password

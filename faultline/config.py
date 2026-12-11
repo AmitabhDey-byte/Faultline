@@ -28,14 +28,19 @@ class InferenceTarget:
     key_env: str = ""
     remote: bool = True
     token_parameter: str = "max_tokens"
+    suggested_model: str = ""
+    reasoning_effort: str = ""
 
 
 API_PROVIDERS = {
-    name: InferenceTarget(label, endpoint, key, token_parameter="max_completion_tokens")
-    for name, label, endpoint, key in (
-        ("gemini", "Gemini", "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", "GEMINI_API_KEY"),
-        ("openai", "OpenAI", "https://api.openai.com/v1/chat/completions", "OPENAI_API_KEY"),
-        ("grok", "Grok", "https://api.x.ai/v1/chat/completions", "XAI_API_KEY"),
+    name: InferenceTarget(label, endpoint, key, token_parameter="max_completion_tokens",
+                          suggested_model=model, reasoning_effort=effort)
+    for name, label, endpoint, key, model, effort in (
+        ("gemini", "Gemini", "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+         "GEMINI_API_KEY", "gemini-3.5-flash-lite", ""),
+        ("openai", "OpenAI", "https://api.openai.com/v1/chat/completions",
+         "OPENAI_API_KEY", "gpt-6-luna", "low"),
+        ("grok", "Grok", "https://api.x.ai/v1/chat/completions", "XAI_API_KEY", "grok-4.3", "none"),
     )
 }
 
@@ -68,7 +73,7 @@ class Settings(BaseModel):
     api_key_env: str = ""
     auto_detect: bool = True
     auto_cloud: bool = False
-    timeout: float = Field(default=12.0, gt=0, le=120)
+    timeout: float = Field(default=30.0, gt=0, le=120)
     history_limit: int = Field(default=50, ge=0, le=10000)
 
     @field_validator("endpoint")

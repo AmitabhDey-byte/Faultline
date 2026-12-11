@@ -2,11 +2,12 @@ import json
 import os
 import platform
 import re
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import asdict
 
 import httpx
 
-from .config import Settings
+from .config import API_PROVIDERS, Settings
 from .core import Diagnosis, Failure, diagnose_local
 
 _SYSTEM = (
@@ -19,6 +20,9 @@ _SYSTEM = (
     "solution, why, and confidence. Confidence must be low, medium, or high. "
     "Keep each field under 400 characters. Suggest steps for the user to review."
 )
+_MAX_RESPONSE = 64 * 1024
+_MAX_EVENT_STREAM = 1024 * 1024
+_EVENT_LINE_END = re.compile(rb"\r\n|\r(?!\Z)|\n")
 
 
 class InferenceError(RuntimeError):
@@ -30,7 +34,9 @@ class OpenAICompatible:
         self.settings = settings
         self.transport = transport
 
-    def diagnose(self, context: Failure, *, api_key: str = "") -> Diagnosis:
+    def diagnose(
+        self, context: Failure, *, api_key: str = "", on_stream: Callable[[], None] | None = None,
+    ) -> Diagnosis:
         settings = self.settings
         target = settings.target
         if target is None:
@@ -49,9 +55,12 @@ class OpenAICompatible:
             ],
             target.token_parameter: 600 if settings.provider == "openai-compatible" else 1200,
         }
-        return parse_response(exchange(
-            "POST", target.endpoint, settings.timeout, token=key, payload=payload, transport=self.transport
-        ))
+        if settings.provider in API_PROVIDERS:
+            payload["stream"] = True
+            if target.reasoning_effort and settings.model == target.suggested_model:
+                payload["reasoning_effort"] = target.reasoning_effort
+        return exchange(target.endpoint, settings.timeout, token=key, payload=payload,
+                        transport=self.transport, on_stream=on_stream)
 
 
 def valid_key(value: str) -> bool:
@@ -60,38 +69,44 @@ def valid_key(value: str) -> bool:
 
 def analyze(
     context: Failure, settings: Settings, *, use_model: bool, api_key: str = "",
+    on_stream: Callable[[], None] | None = None,
 ) -> tuple[Diagnosis, str, str]:
     warning = ""
     if use_model and (target := settings.target):
         try:
             provider = OpenAICompatible(settings)
-            return provider.diagnose(context, api_key=api_key), target.label, warning
+            return provider.diagnose(context, api_key=api_key, on_stream=on_stream), target.label, warning
         except InferenceError as error:
             warning = f"{error}. Using local rules."
     return diagnose_local(context), "Local rules", warning
 
 
 def exchange(
-    method: str,
     url: str,
     timeout: float,
     *,
     token: str | None = None,
-    payload: dict | None = None,
+    payload: dict,
     transport: httpx.BaseTransport | None = None,
-) -> bytearray:
+    on_stream: Callable[[], None] | None = None,
+) -> Diagnosis:
     headers = {"Authorization": f"Bearer {token}"} if token else {}
+    if payload.get("stream"):
+        headers["Accept"] = "text/event-stream, application/json"
     try:
         with httpx.Client(
             timeout=timeout, follow_redirects=False, trust_env=False, transport=transport
-        ) as client, client.stream(method, url, json=payload, headers=headers) as response:
+        ) as client, client.stream("POST", url, json=payload, headers=headers) as response:
             response.raise_for_status()
-            body = bytearray()
-            for chunk in response.iter_bytes(chunk_size=4096):
-                body.extend(chunk)
-                if len(body) > 65536:
-                    raise InferenceError("provider response exceeded 64 KiB")
-            return body
+            content_type = response.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
+            if content_type == "text/event-stream":
+                events = event_data(bounded_chunks(response, _MAX_EVENT_STREAM))
+                return parse_diagnosis(stream_content(events, on_stream))
+            return parse_response(b"".join(bounded_chunks(response, _MAX_RESPONSE)))
+    except httpx.ConnectTimeout:
+        raise InferenceError("provider connection timed out") from None
+    except httpx.ReadTimeout:
+        raise InferenceError(f"provider request timed out after {timeout:g} seconds without data") from None
     except httpx.TimeoutException:
         raise InferenceError("provider request timed out") from None
     except httpx.HTTPStatusError as error:
@@ -107,9 +122,77 @@ def exchange(
         raise InferenceError("could not reach the configured provider") from None
 
 
-def parse_response(body: bytes | bytearray) -> Diagnosis:
+def bounded_chunks(response: httpx.Response, limit: int) -> Iterator[bytes]:
+    remaining = limit
+    for chunk in response.iter_bytes():
+        remaining -= len(chunk)
+        if remaining < 0:
+            raise InferenceError(f"provider response exceeded {limit // 1024} KiB")
+        yield chunk
+
+
+def event_data(chunks: Iterable[bytes]) -> Iterator[bytes]:
+    pending = b""
+    fields: list[bytes] = []
+    for chunk in chunks:
+        lines = _EVENT_LINE_END.split(pending + chunk)
+        pending = lines.pop()
+        for line in lines:
+            if not line and fields:
+                yield b"\n".join(fields)
+                fields.clear()
+            elif line.startswith(b"data:"):
+                fields.append(line[5:].removeprefix(b" "))
+    if pending == b"\r" and fields:
+        yield b"\n".join(fields)
+
+
+def stream_content(events: Iterable[bytes], on_stream: Callable[[], None] | None) -> str:
+    parts: list[str] = []
+    length = 0
+    for data in events:
+        if data == b"[DONE]":
+            return "".join(parts)
+        try:
+            event = json.loads(data)
+            if "error" in event:
+                raise InferenceError("provider reported an error while streaming")
+            choices = event.get("choices", [])
+            if not choices:
+                continue
+            choice = choices[0]
+            piece = (choice.get("delta") or {}).get("content")
+            if piece is not None and not isinstance(piece, str):
+                raise TypeError
+            reason = choice.get("finish_reason")
+        except (AttributeError, IndexError, KeyError, TypeError, ValueError, RecursionError):
+            raise InferenceError("provider returned an invalid streaming event") from None
+        if piece:
+            length += len(piece.encode("utf-8", errors="surrogatepass"))
+            if length > _MAX_RESPONSE:
+                raise InferenceError("provider diagnosis exceeded 64 KiB")
+            parts.append(piece)
+            if on_stream is not None:
+                on_stream()
+                on_stream = None
+        if reason == "stop":
+            return "".join(parts)
+        if reason:
+            raise InferenceError("provider stopped before completing the diagnosis")
+    raise InferenceError("provider stream ended before completing the diagnosis")
+
+
+def parse_response(body: bytes) -> Diagnosis:
     try:
-        content = json.loads(body)["choices"][0]["message"]["content"].strip()
+        content = json.loads(body)["choices"][0]["message"]["content"]
+    except (IndexError, KeyError, TypeError, ValueError, RecursionError):
+        raise InferenceError("provider returned a malformed diagnosis") from None
+    return parse_diagnosis(content)
+
+
+def parse_diagnosis(content: str) -> Diagnosis:
+    try:
+        content = content.strip()
         fenced = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", content, re.S | re.I)
         return Diagnosis.model_validate_json(fenced[1] if fenced else content)
     except (AttributeError, IndexError, KeyError, TypeError, ValueError, RecursionError):

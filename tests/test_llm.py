@@ -70,6 +70,45 @@ def test_timeout():
         OpenAICompatible(SETTINGS, httpx.MockTransport(inference)).diagnose(Failure())
 
 
+def test_stream_progress_before_completion():
+    progress = []
+    summary = "The café invoice is missing."
+    document = json.dumps({**DIAGNOSIS, "summary": summary}, ensure_ascii=False)
+
+    class Chunks(httpx.SyncByteStream):
+        def __iter__(self):
+            start = json.dumps({"choices": [{"delta": {"content": document[:70]}}]}, ensure_ascii=False).encode()
+            end = json.dumps({"choices": [{"delta": {"content": document[70:]}}]}, ensure_ascii=False).encode()
+            first = b": ping\r\n\r\ndata: " + start + b"\r\n\r\n"
+            for offset in range(0, len(first), 3):
+                yield first[offset:offset + 3]
+            assert progress == ["started"]
+            yield b'data: {"choices":[]}\n\ndata: ' + end + b"\n\ndata: [DONE]\n\n"
+
+    transport = httpx.MockTransport(lambda _: httpx.Response(
+        200, headers={"Content-Type": "text/event-stream; charset=utf-8"}, stream=Chunks(),
+    ))
+    result = OpenAICompatible(SETTINGS, transport).diagnose(Failure(), on_stream=lambda: progress.append("started"))
+    assert result.summary == summary
+    assert progress == ["started"]
+
+
+@pytest.mark.parametrize(("body", "message"), [
+    (b"data: {broken}\n\n", "invalid streaming event"),
+    (b'data: {"error":{"message":"sensitive error body"}}\n\n', "reported an error"),
+    (b'data: {"choices":[{"delta":{"content":"{\\"error_type\\":"}}]}\n\n', "ended before completing"),
+    (b'data: {"choices":[{"delta":{},"finish_reason":"length"}]}\n\n', "stopped before completing"),
+    (b"data: " + b"X" * (1024 * 1024), "response exceeded"),
+])
+def test_invalid_stream(body, message):
+    transport = httpx.MockTransport(lambda _: httpx.Response(
+        200, headers={"Content-Type": "text/event-stream"}, content=body,
+    ))
+    with pytest.raises(InferenceError, match=message) as error:
+        OpenAICompatible(SETTINGS, transport).diagnose(Failure())
+    assert "sensitive error body" not in str(error.value)
+
+
 @pytest.mark.parametrize("content", [None, "invalid JSON", "{}", json.dumps({**DIAGNOSIS, "confidence": "verified"})])
 def test_invalid_completion(content):
     transport = httpx.MockTransport(lambda _: completion(content))

@@ -96,7 +96,9 @@ def output_tail() -> str | None:
             address.unlink(missing_ok=True)
 
 
-def _startup(shell: Shell, session: Path, env: dict[str, str]) -> list[str]:
+def _startup(shell: Shell, session: Path, env: dict[str, str], *, login: bool) -> list[str]:
+    if shell == "bash" and login:
+        return ["bash", "--login", "-i"]
     hook = session / "hook"
     hook.write_text(hook_code(shell), encoding="utf-8")
     source_hook = f"unset _faultline_loaded\nsource {shlex.quote(str(hook))}\n"
@@ -126,7 +128,7 @@ def _startup(shell: Shell, session: Path, env: dict[str, str]) -> list[str]:
     return ["zsh", "-i"]
 
 
-def run(shell: Shell, executable: str) -> int:
+def run(shell: Shell, executable: str, *, login: bool = False) -> int:
     stdin = sys.stdin.fileno()
     attributes = termios.tcgetattr(stdin)
     size = termios.tcgetwinsize(stdin)
@@ -134,7 +136,7 @@ def run(shell: Shell, executable: str) -> int:
         session = Path(temporary)
         env = (child_env or os.environ).copy()
         env.update({_SESSION: temporary, _EXECUTABLE: str(Path(executable).resolve())})
-        argv = _startup(shell, session, env)
+        argv = _startup(shell, session, env, login=login)
         pid, master = pty.fork()
         if pid == 0:
             try:

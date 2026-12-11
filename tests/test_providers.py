@@ -18,18 +18,20 @@ DIAGNOSIS = {
 }
 
 
-@pytest.mark.parametrize(("provider", "url", "key", "limit_key"), [
+@pytest.mark.parametrize(("provider", "url", "key", "limit_key", "model", "effort"), [
     ("gemini", "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
-     "GEMINI_API_KEY", "max_completion_tokens"),
-    ("openai", "https://api.openai.com/v1/chat/completions", "OPENAI_API_KEY", "max_completion_tokens"),
-    ("grok", "https://api.x.ai/v1/chat/completions", "XAI_API_KEY", "max_completion_tokens"),
-    ("offline", "http://127.0.0.1:11434/v1/chat/completions", None, "max_tokens"),
+     "GEMINI_API_KEY", "max_completion_tokens", "gemini-3.5-flash-lite", None),
+    ("openai", "https://api.openai.com/v1/chat/completions", "OPENAI_API_KEY",
+     "max_completion_tokens", "gpt-6-luna", "low"),
+    ("grok", "https://api.x.ai/v1/chat/completions", "XAI_API_KEY",
+     "max_completion_tokens", "grok-4.3", "none"),
+    ("offline", "http://127.0.0.1:11434/v1/chat/completions", None, "max_tokens", "test-model", None),
 ])
-def test_provider_routes_consent_and_redaction(monkeypatch, tmp_path, provider, url, key, limit_key):
+def test_provider_routes_consent_and_redaction(monkeypatch, tmp_path, provider, url, key, limit_key, model, effort):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
     if key:
         monkeypatch.setenv(key, "fake-provider-key")
-    settings = Settings(provider=provider, model="test-model", history_limit=0,
+    settings = Settings(provider=provider, model=model, history_limit=0,
                         endpoint="https://other.example/v1/chat/completions", api_key_env="UNRELATED_API_KEY")
     write_private(config_path(), as_toml(settings))
     calls = []
@@ -40,9 +42,15 @@ def test_provider_routes_consent_and_redaction(monkeypatch, tmp_path, provider, 
         assert request.headers.get("Authorization") == ("Bearer fake-provider-key" if key else None)
         payload = json.loads(request.content)
         assert limit_key in payload
-        assert payload["model"] == "test-model"
+        assert payload["model"] == model
+        assert payload.get("stream", False) is bool(key)
+        assert payload.get("reasoning_effort") == effort
         assert "do-not-send" not in payload["messages"][1]["content"]
-        return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(DIAGNOSIS)}}]})
+        diagnosis = json.dumps(DIAGNOSIS)
+        if key:
+            data = json.dumps({"choices": [{"delta": {"content": diagnosis}, "finish_reason": "stop"}]})
+            return httpx.Response(200, text=f"data: {data}\n\n", headers={"Content-Type": "text/event-stream"})
+        return httpx.Response(200, json={"choices": [{"message": {"content": diagnosis}}]})
 
     monkeypatch.setattr(llm, "OpenAICompatible", lambda config: OpenAICompatible(
         config, httpx.MockTransport(inference)

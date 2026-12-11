@@ -21,7 +21,7 @@ from .core import Failure, diagnosis_text, preview_text
 from .llm import analyze, valid_key
 from .shell import external_launch
 
-COFFEE_URL = "https://buymeacoffee.com/"
+COFFEE_URL = "buymeacoffee.com/amitabh_dey"
 
 _HELP = (
     ("Diagnose", "Paste an error to get a summary, probable cause, and suggested fix."),
@@ -157,7 +157,7 @@ class FaultlineApp(App[None]):
                     yield Select([(target.label, name) for name, target in API_PROVIDERS.items()],
                                  allow_blank=False, value=self.draft_provider, id="provider")
                     yield Label("Model ID", id="model-label")
-                    yield Input(self.settings.model if self.settings.provider == self.draft_provider else "",
+                    yield Input(self._draft_model(),
                                 placeholder="A model enabled on your account", id="model")
                     yield Label("API key", id="key-label")
                     yield Input(password=True, id="api-key")
@@ -204,12 +204,15 @@ class FaultlineApp(App[None]):
         if event.select.id == "provider" and isinstance(event.value, str):
             if event.value != self.draft_provider:
                 self.draft_provider = event.value
-                self.query_one("#model", Input).value = (
-                    self.settings.model if self.settings.provider == event.value else ""
-                )
+                self.query_one("#model", Input).value = self._draft_model()
                 self.query_one("#api-key", Input).value = ""
                 self._message("#api-message", "")
             self._key_hint()
+
+    def _draft_model(self) -> str:
+        if self.settings.provider == self.draft_provider:
+            return self.settings.model
+        return API_PROVIDERS[self.draft_provider].suggested_model
 
     def _key_hint(self) -> None:
         key_env = API_PROVIDERS[self.draft_provider].key_env
@@ -310,13 +313,21 @@ class FaultlineApp(App[None]):
 
     @work(thread=True)
     def _run_analysis(self, context: Failure, settings: Settings, key_env: str, secret: str, use_model: bool) -> None:
-        result, provider, warning = analyze(context, settings, use_model=use_model, api_key=secret)
+        worker = get_current_worker()
+
+        def stream_started() -> None:
+            if not worker.is_cancelled:
+                self.call_from_thread(self._message, "#progress", "Receiving diagnosis…")
+
+        result, provider, warning = analyze(
+            context, settings, use_model=use_model, api_key=secret, on_stream=stream_started,
+        )
         content = diagnosis_text(result, provider, key_env, secret=secret)
         try:
             storage.save(result, context.status, provider, settings.history_limit, key_env, secret=secret)
         except (OSError, sqlite3.Error):
             warning = (warning + " Could not save this diagnosis to history.").strip()
-        if not get_current_worker().is_cancelled:
+        if not worker.is_cancelled:
             self.call_from_thread(self._show_result, content, warning)
 
     def _show_result(self, content: Text, warning: str) -> None:

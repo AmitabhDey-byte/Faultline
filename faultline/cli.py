@@ -1,5 +1,4 @@
 import os
-import os
 import signal
 import sqlite3
 import sys
@@ -90,7 +89,14 @@ def show_diagnosis(
         question = f"Faultline · Command failed ({failure.status}). Ask Faultline to explain{label}?"
         if not confirm(question, default=True):
             return
-    result, provider_name, warning = analyze(context, settings, use_model=consent, api_key=secret)
+
+    def stream_started() -> None:
+        if target and sys.stderr.isatty():
+            terminal.print(Text(f"Receiving diagnosis from {target.label}…", style="dim"))
+
+    result, provider_name, warning = analyze(
+        context, settings, use_model=consent, api_key=secret, on_stream=stream_started,
+    )
     if warning:
         warn(warning)
     content = diagnosis_text(result, provider_name, key_env, secret=secret)
@@ -116,19 +122,21 @@ def welcome(ctx: typer.Context) -> None:
 def init(
     shell_name: Annotated[str | None, typer.Option("--shell", help="Shell to install, bash or zsh.")] = None,
     rc: Annotated[Path | None, typer.Option("--rc", help="Override the startup file path.")] = None,
+    capture: Annotated[bool | None, typer.Option("--capture/--no-capture", help="Capture output in new Bash terminals.")] = None,
 ) -> None:
     """Install the interactive shell hook for your user."""
     with checked():
         if not sys.platform.startswith("linux"):
             raise ConfigError("shell hooks are available in Bash and Zsh on Linux and WSL")
         chosen = shell.select_shell(shell_name)
-        path = shell.install(chosen, rc, executable=shell.launcher_path())
+        path = shell.install(chosen, rc, executable=shell.launcher_path(), capture=capture)
         output.print(f"Faultline is configured in {path}. Open a new {chosen} session to activate it.")
 
 
 @app.command("shell")
 def open_shell(
     shell_name: Annotated[str | None, typer.Option("--shell", help="Shell to open, bash or zsh.")] = None,
+    login: Annotated[bool, typer.Option("--login", hidden=True)] = False,
 ) -> None:
     """Open an interactive Linux shell that can diagnose failed commands’ output."""
     with checked():
@@ -139,9 +147,11 @@ def open_shell(
         from . import terminal_session
 
         chosen = shell.select_shell(shell_name)
+        if login and chosen != "bash":
+            raise ConfigError("--login is available for Bash")
         executable = shell.launcher_path()
         output.print("Faultline shell is active. Type exit to return.")
-        raise typer.Exit(terminal_session.run(chosen, executable))
+        raise typer.Exit(terminal_session.run(chosen, executable, login=login))
 
 
 @app.command()

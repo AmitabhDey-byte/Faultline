@@ -238,6 +238,43 @@ def test_faultline_shell_diagnoses_terminal_output(shell_name):
         assert b"A required path could not be found." not in fresh
 
 
+@pytest.mark.parametrize("login", [False, True])
+@linux_only
+def test_new_bash_captures_output_automatically(login):
+    (Path.home() / ".profile").write_text('. "$HOME/.bashrc"\nprintf "PROFILE READY\\n"\n')
+    (Path.home() / ".bashrc").write_text("printf 'BASHRC LOADED\\n'\nunset HISTFILE\nPS1='READY> '\n")
+    assert invoke("init", "--shell", "bash", "--capture").returncode == 0
+    command = ["/bin/bash", "--login", "-i"] if login else ["/bin/bash", "-i"]
+    with terminal_session(command) as fd:
+        startup = read_until(fd, b"READY> ")
+        assert startup.count(b"Faultline shell is active") == 1
+        assert startup.count(b"BASHRC LOADED") == 1
+        assert (b"PROFILE READY" in startup) is login
+        fail = shlex.join([sys.executable, "-c", "open('missing-invoice.json')"])
+        os.write(fd, fail.encode() + b"\n")
+        read_until(fd, b"Ask Faultline to explain? [Y/n]")
+        os.write(fd, b"\n")
+        assert b"A required path could not be found." in read_until(fd, b"READY> ")
+
+
+@linux_only
+def test_automatic_capture_can_be_disabled():
+    profile = Path.home() / ".profile"
+    original = '#!/bin/sh\nexport EXAMPLE=keep\n'
+    profile.write_text(original)
+    rc = Path.home() / ".bashrc"
+    rc.write_text("PS1='READY> '\n")
+    for _ in range(2):
+        assert invoke("init", "--shell", "bash", "--capture").returncode == 0
+    assert profile.read_text().startswith("#!/bin/sh\n")
+    assert profile.read_text().count("# >>> Faultline automatic capture >>>") == 1
+    assert rc.read_text().count("# >>> Faultline automatic capture >>>") == 1
+    assert invoke("init", "--shell", "bash", "--no-capture").returncode == 0
+    assert profile.read_text() == original
+    assert "Faultline automatic capture" not in rc.read_text()
+    assert "# >>> Faultline >>>" in rc.read_text()
+
+
 @linux_only
 def test_passthrough_preserves_terminal_file_descriptors():
     command = [str(CLI), "run", "--passthrough", "--", sys.executable,
