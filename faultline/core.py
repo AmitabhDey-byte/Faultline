@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, StringConstraints
+from rich.text import Text
 
 CAPTURE_LIMIT = 8192
 COMMAND_LIMIT = 2048
@@ -44,13 +45,15 @@ _PRIVATE_KEY = re.compile(
 _URL_CREDENTIALS = re.compile(r"(?i)(\b[\w+.-]+://)[^/\s@]+@")
 
 
-def redact(text: str, key_env: str = "") -> str:
+def redact(text: str, key_env: str = "", *, secret: str = "") -> str:
     clean = _TERMINAL_CODES.sub("", text.replace("\r\n", "\n"))
     known_secrets = {
         value
         for name, value in os.environ.items()
         if value and (name == key_env or (len(value) >= 8 and re.fullmatch(_SECRET_NAME, name, re.I)))
     }
+    if secret:
+        known_secrets.add(secret)
     clean = _PRIVATE_KEY.sub("[REDACTED PRIVATE KEY]", clean)
     clean = _URL_CREDENTIALS.sub(r"\1[REDACTED]@", clean)
     clean = _SECRET_HEADER.sub(r"\1\2[REDACTED]", clean)
@@ -70,12 +73,12 @@ class Failure:
     stdout: str | None = None
     stderr: str | None = None
 
-    def redacted(self, key_env: str) -> "Failure":
+    def redacted(self, key_env: str = "", *, secret: str = "") -> "Failure":
         return Failure(
-            command=redact(self.command, key_env)[:COMMAND_LIMIT],
+            command=redact(self.command, key_env, secret=secret)[:COMMAND_LIMIT],
             status=self.status,
-            stdout=None if self.stdout is None else redact(self.stdout, key_env)[-CAPTURE_LIMIT:],
-            stderr=None if self.stderr is None else redact(self.stderr, key_env)[-CAPTURE_LIMIT:],
+            stdout=None if self.stdout is None else redact(self.stdout, key_env, secret=secret)[-CAPTURE_LIMIT:],
+            stderr=None if self.stderr is None else redact(self.stderr, key_env, secret=secret)[-CAPTURE_LIMIT:],
         )
 
 
@@ -91,6 +94,30 @@ class Diagnosis(BaseModel):
     solution: ShortText
     why: ShortText
     confidence: Literal["low", "medium", "high"]
+
+
+def diagnosis_text(result: Diagnosis, provider: str, key_env: str = "", *, secret: str = "") -> Text:
+    content = Text()
+    for label, value in (
+        ("Error type", result.error_type), ("Summary", result.summary), ("Root cause", result.root_cause),
+        ("Suggested solution", result.solution), ("Why it should work", result.why),
+    ):
+        content.append(f"{label}\n", style="bold")
+        content.append(f"{redact(value, key_env, secret=secret)}\n\n")
+    content.append(f"Confidence: {result.confidence.title()}  ·  Provider: {provider}")
+    return content
+
+
+def preview_text(failure: Failure, label: str, endpoint: str, model: str) -> Text:
+    preview = Text(f"Provider: {label}\nEndpoint: {endpoint}\nModel: {model}")
+    for field, value in (
+        ("Command", failure.command), ("Exit status", failure.status),
+        ("Stdout tail", failure.stdout), ("Stderr tail", failure.stderr),
+    ):
+        if value is not None and value != "":
+            preview.append(f"\n\n{field}\n", style="bold")
+            preview.append(str(value))
+    return preview
 
 
 _MISSING_MODULE = re.compile(r"""ModuleNotFoundError:\s*No module named ['"]([\w.]+)['"]""")

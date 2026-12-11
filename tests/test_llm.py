@@ -4,7 +4,7 @@ import httpx
 import pytest
 from typer.testing import CliRunner
 
-from faultline import cli
+from faultline import cli, llm
 from faultline.config import Settings, config_path, as_toml, write_private
 from faultline.core import Failure
 from faultline.llm import InferenceError, OpenAICompatible
@@ -92,7 +92,7 @@ def test_cli_consent_and_redaction(monkeypatch, tmp_path, options, automatic, ex
         requests.append(request)
         return completion(json.dumps(DIAGNOSIS))
 
-    monkeypatch.setattr(cli, "OpenAICompatible", lambda settings: OpenAICompatible(
+    monkeypatch.setattr(llm, "OpenAICompatible", lambda settings: OpenAICompatible(
         settings, httpx.MockTransport(inference)
     ))
     result = CliRunner().invoke(cli.app, ["diagnose", *options, "password=private-password"])
@@ -107,7 +107,7 @@ def test_cli_consent_and_redaction(monkeypatch, tmp_path, options, automatic, ex
 def test_api_failure_falls_back_to_local(monkeypatch, tmp_path):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
     write_private(config_path(), as_toml(SETTINGS))
-    monkeypatch.setattr(cli, "OpenAICompatible", lambda settings: OpenAICompatible(
+    monkeypatch.setattr(llm, "OpenAICompatible", lambda settings: OpenAICompatible(
         settings, httpx.MockTransport(lambda _: httpx.Response(503))
     ))
     result = CliRunner().invoke(cli.app, ["diagnose", "--cloud", "FileNotFoundError: example"])

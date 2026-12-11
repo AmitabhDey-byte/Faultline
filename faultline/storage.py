@@ -41,7 +41,7 @@ def _database(create: bool = False) -> Iterator[sqlite3.Connection | None]:
         yield db
 
 
-def save(result: Diagnosis, status: int | None, provider: str, limit: int, key_env: str) -> None:
+def save(result: Diagnosis, status: int | None, provider: str, limit: int, key_env: str, *, secret: str = "") -> None:
     if limit == 0:
         return
     with _database(create=True) as db:
@@ -49,7 +49,7 @@ def save(result: Diagnosis, status: int | None, provider: str, limit: int, key_e
         db.execute(
             "INSERT INTO diagnoses (timestamp, status, provider, confidence, summary) VALUES (?,?,?,?,?)",
             (datetime.now(UTC).isoformat(timespec="seconds"), status, provider, result.confidence,
-             redact(result.summary, key_env)),
+             redact(result.summary, key_env, secret=secret)),
         )
         db.execute(_PRUNE, (limit,))
 

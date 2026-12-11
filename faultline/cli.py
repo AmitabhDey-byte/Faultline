@@ -14,18 +14,15 @@ from rich.table import Table
 from rich.text import Text
 
 from . import __version__, shell, storage
-from .cloud import Cloudflare
 from .config import ConfigError, Settings, as_toml, config_path, load_settings, set_setting
-from .core import COMMAND_LIMIT, Failure, diagnose_local, redact
-from .llm import InferenceError, OpenAICompatible, Provider
+from .core import COMMAND_LIMIT, Failure, diagnosis_text, preview_text, redact
+from .llm import analyze
 
 app = typer.Typer(
     help="Explain failed Linux terminal commands.",
     add_completion=False,
     pretty_exceptions_show_locals=False,
 )
-cloud_app = typer.Typer(help="Buy and check prepaid Cloudflare credits.")
-app.add_typer(cloud_app, name="cloud")
 terminal = Console(stderr=True, highlight=False, markup=False, emoji=False)
 output = Console(highlight=False, markup=False, emoji=False)
 
@@ -38,7 +35,7 @@ def warn(message: str) -> None:
 def checked() -> Iterator[None]:
     try:
         yield
-    except (ConfigError, InferenceError, OSError, sqlite3.Error) as error:
+    except (ConfigError, OSError, sqlite3.Error) as error:
         warn(redact(str(error)))
         raise typer.Exit(1) from None
 
@@ -67,45 +64,19 @@ def show_diagnosis(failure: Failure, settings: Settings, cloud: bool | None = No
     target = settings.target
     key_env = target.key_env if target else ""
     context = failure.redacted(key_env)
-    result = None
-    provider_name = "Local rules"
+    consent = False
     if target and (not target.remote or cloud is not False):
-        paid = settings.provider == "cloudflare"
         consent = not target.remote or cloud is True or settings.auto_cloud
         if not consent and sys.stderr.isatty():
-            model = "Selected by the service" if paid else settings.model
-            preview = Text(f"Provider: {target.label}\nEndpoint: {target.endpoint}\nModel: {model}")
-            for label, value in (
-                ("Command", context.command), ("Exit status", context.status),
-                ("Stdout tail", context.stdout), ("Stderr tail", context.stderr),
-            ):
-                if value is not None and value != "":
-                    preview.append(f"\n\n{label}\n", style="bold")
-                    preview.append(str(value))
-            terminal.print(Panel(preview, title="Faultline · Cloud request", border_style="blue"))
-            question = "Send this context and spend one prepaid credit?" if paid else "Send this diagnostic context?"
-            consent = confirm(question)
-        if consent:
-            try:
-                provider: Provider = Cloudflare(settings) if paid else OpenAICompatible(settings)
-                result = provider.diagnose(context)
-                provider_name = target.label
-            except InferenceError as error:
-                hint = " Check faultline cloud status or buy credits with faultline cloud buy." if paid else ""
-                warn(f"{error}.{hint} Using local diagnosis.")
+            preview = preview_text(context, target.label, target.endpoint, settings.model)
+            terminal.print(Panel(preview, title="Faultline · API request", border_style="blue"))
+            consent = confirm("Send this diagnostic context?")
     elif cloud:
-        warn("cloud inference is unconfigured. Using local diagnosis.")
-    if result is None:
-        result = diagnose_local(context)
-
-    content = Text()
-    for label, value in (
-        ("Error type", result.error_type), ("Summary", result.summary), ("Root cause", result.root_cause),
-        ("Suggested solution", result.solution), ("Why it should work", result.why),
-    ):
-        content.append(f"{label}\n", style="bold")
-        content.append(f"{redact(value, key_env)}\n\n")
-    content.append(f"Confidence: {result.confidence.title()}  ·  Provider: {provider_name}", style="dim")
+        warn("API inference is unconfigured. Using local rules.")
+    result, provider_name, warning = analyze(context, settings, use_model=consent)
+    if warning:
+        warn(warning)
+    content = diagnosis_text(result, provider_name, key_env)
     terminal.print(Panel(content, title="Faultline · Analysis", title_align="left", border_style="blue"))
     try:
         storage.save(result, context.status, provider_name, settings.history_limit, key_env)
@@ -179,7 +150,8 @@ def run(
         raise typer.Exit(128 + number)
     if status:
         try:
-            show_diagnosis(Failure(shlex.join(argv), status, stdout, stderr), resolve_settings(), cloud)
+            command = shlex.join(argv)
+            show_diagnosis(Failure(command, status, stdout, stderr), resolve_settings(), cloud)
         except KeyboardInterrupt:
             pass
     raise typer.Exit(status)
@@ -196,9 +168,7 @@ def config(
         if key is not None and value is not None:
             settings = set_setting(settings, key, value)
             if key == "auto_cloud" and settings.auto_cloud and settings.target:
-                terminal.print(f"Automatic cloud consent enabled for {settings.target.endpoint}.")
-                if settings.provider == "cloudflare":
-                    terminal.print("Each successful Cloudflare diagnosis spends one prepaid credit.")
+                terminal.print(f"Automatic API consent enabled for {settings.target.endpoint}.")
             if key == "history_limit":
                 storage.recent(settings.history_limit, clear=settings.history_limit == 0)
         elif key is not None:
@@ -207,32 +177,6 @@ def config(
             output.print(getattr(settings, key))
             return
         output.print(as_toml(settings), end="")
-
-
-@cloud_app.command("buy")
-def buy_credits() -> None:
-    """Create or resume a hosted UPI checkout."""
-    with checked():
-        checkout = Cloudflare(load_settings()).checkout(buy=True)
-        if checkout.checkout_url is not None and checkout.amount_minor is not None and checkout.credits is not None:
-            rupees, paise = divmod(checkout.amount_minor, 100)
-            output.print(f"Pay ₹{rupees}.{paise:02d} over UPI for {checkout.credits} diagnostic credits.")
-            output.print(Text(checkout.checkout_url))
-            output.print("After paying, run faultline cloud status to verify your payment.")
-        else:
-            output.print(f"Available credits: {checkout.balance}")
-            if checkout.amount_minor is not None:
-                output.print("Checkout pending. Run faultline cloud buy again to resume it.")
-
-
-@cloud_app.command("status")
-def cloud_status() -> None:
-    """Verify a pending payment and show the remaining credits."""
-    with checked():
-        checkout = Cloudflare(load_settings()).checkout()
-        output.print(f"Available credits: {checkout.balance}")
-        if checkout.amount_minor is not None:
-            output.print("Checkout pending. Run faultline cloud buy to resume it.")
 
 
 @app.command()

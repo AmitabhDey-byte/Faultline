@@ -1,14 +1,11 @@
 import json
-import stat
-import sys
 
 import httpx
 import pytest
 from typer.testing import CliRunner
 
-from faultline import cli
-from faultline.cloud import Cloudflare
-from faultline.config import ConfigError, Settings, as_toml, config_path, set_setting, write_private
+from faultline import cli, llm
+from faultline.config import ConfigError, Settings, as_toml, config_path, load_settings, set_setting, write_private
 from faultline.llm import OpenAICompatible
 
 DIAGNOSIS = {
@@ -47,7 +44,7 @@ def test_provider_routes_consent_and_redaction(monkeypatch, tmp_path, provider, 
         assert "do-not-send" not in payload["messages"][1]["content"]
         return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(DIAGNOSIS)}}]})
 
-    monkeypatch.setattr(cli, "OpenAICompatible", lambda config: OpenAICompatible(
+    monkeypatch.setattr(llm, "OpenAICompatible", lambda config: OpenAICompatible(
         config, httpx.MockTransport(inference)
     ))
     args = ["diagnose", "password=do-not-send"]
@@ -63,8 +60,7 @@ def test_provider_routes_consent_and_redaction(monkeypatch, tmp_path, provider, 
 @pytest.mark.parametrize(("setting", "attempt"), [
     ("offline_endpoint", "https://somewhere.example/v1/chat/completions"),
     ("offline_endpoint", "http://localhost:11434/v1/chat/completions"),
-    ("cloud_url", "https://external.example/path"),
-    ("cloud_url", "http://external.example"),
+    ("provider", "cloudflare"),
 ])
 def test_provider_destinations_are_validated(tmp_path, monkeypatch, setting, attempt):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
@@ -72,40 +68,9 @@ def test_provider_destinations_are_validated(tmp_path, monkeypatch, setting, att
         set_setting(Settings(), setting, attempt)
 
 
-def test_cloud_buy_status_credits_and_consent(monkeypatch, tmp_path):
+def test_removed_hosted_settings_migrate_to_rules(monkeypatch, tmp_path):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
-    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
-    settings = Settings(provider="cloudflare", cloud_url="https://example.com", history_limit=0)
-    write_private(config_path(), as_toml(settings))
-    path, tokens = [], set()
-
-    def service(request):
-        tokens.add(request.headers["Authorization"])
-        path.append(request.url.path)
-        if request.url.path == "/v1/checkouts":
-            assert not request.content
-            return httpx.Response(200, json={
-                "balance": 0, "amount_minor": 4999, "credits": 25, "checkout_url": "https://checkout.example/pay",
-            })
-        if request.url.path == "/v1/status":
-            return httpx.Response(200, json={"balance": 25})
-        assert json.loads(request.content)["stderr"] == "password=[REDACTED]"
-        return httpx.Response(200, json=DIAGNOSIS)
-
-    client = Cloudflare(settings, httpx.MockTransport(service))
-    monkeypatch.setattr(cli, "Cloudflare", lambda _: client)
-    runner = CliRunner()
-    assert "Local rules" in runner.invoke(cli.app, ["diagnose", "error"]).output
-    assert path == []
-    buy = runner.invoke(cli.app, ["cloud", "buy"])
-    assert buy.exit_code == 0, buy.output
-    assert "₹49.99" in buy.output and "https://checkout.example/pay" in buy.output
-    assert "flc_" not in buy.output
-    assert "Available credits: 25" in runner.invoke(cli.app, ["cloud", "status"]).output
-    result = runner.invoke(cli.app, ["diagnose", "--cloud", "password=actual-secret"])
-    assert result.exit_code == 0 and "Paid Cloudflare" in result.output
-    assert path == ["/v1/checkouts", "/v1/status", "/v1/diagnose"]
-    assert len(tokens) == 1
-    if sys.platform != "win32":
-        assert stat.S_IMODE(client.token_file.stat().st_mode) == 0o600
-    assert Cloudflare(Settings(cloud_url="https://other.example")).token_file != client.token_file
+    write_private(config_path(), 'provider = "cloudflare"\ncloud_url = "https://old.example"\n'
+                   "auto_cloud = true\nhistory_limit = 5\n")
+    settings = load_settings()
+    assert (settings.provider, settings.auto_cloud, settings.history_limit) == ("local", False, 5)
