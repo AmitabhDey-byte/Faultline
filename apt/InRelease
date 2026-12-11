@@ -1,0 +1,30 @@
+-----BEGIN PGP SIGNED MESSAGE-----
+Hash: SHA512
+
+Architectures: amd64
+Date: Fri, 11 Dec 2026 07:16:48 +0000
+Label: Faultline
+Origin: Faultline
+MD5Sum:
+ 93a8a5163cb942eb14bd9e38f81620d2              793 Packages
+ 5a96d78a184d05f6b200eee95d3d098d              559 Packages.gz
+ 1c9c4f7c89c2cf539d9fbb4bde30b7f3              640 Packages.xz
+SHA1:
+ b9a5c40e508b2c1c2e966ce550681c8b0b00d853              793 Packages
+ faf392f3f1624a11e449d50e5a97203d26fc985c              559 Packages.gz
+ 2a8124e910d6a1c3cebb87866ed9dc52b1dc9bd6              640 Packages.xz
+SHA256:
+ 9e8b49b5bc84772bc32d540ae5a7ee882e8e9f62249d9ceb8af8d8c049fe0faf              793 Packages
+ a5e26c208a8fd9555400ceb9d07408931d4cf9aaf88dcab53b6de1eec5b84ff6              559 Packages.gz
+ e1393300d06c8c2dff006c7eb701c510d2617aaa34bbc23c58e71eabc0449e38              640 Packages.xz
+SHA512:
+ 3f9012f20feecd7f937a3f8d2f41b0083a56c7652fa484fe241b78afdf467dff9b3dfc84bd51fe4d7463d53a965a7b7bf7734b31a132f87c7dad2f0a59f25cc3              793 Packages
+ 274f13a0852803dd48317130ceb189db231593853166fced9c064783732deeb459aed3bfc1346f7acae39ef560b8ca4bc309ca4df1ef773789450614401c915c              559 Packages.gz
+ 09cdf88b0eeb7ea34b36b6575de8c8c13e651d982aba94ba4ffc1e409ad281b63cf244d6395bd0ce7b5984d187e7ad4d4d486b481e5a052241aaf6287bca9444              640 Packages.xz
+-----BEGIN PGP SIGNATURE-----
+
+iHUEARYKAB0WIQReJkEBo39C2aWoMl0hGZdoifgQvwUCaxujYAAKCRAhGZdoifgQ
+v4vuAP9fsIbfPoXiTxPdf9rXkZwzw+cDc1r7nbB/03VP34qMeAD/fIssxgGpJoAR
+C5gnIQ17EDs7wjPCciaUlNckJo44YAo=
+=xNEC
+-----END PGP SIGNATURE-----
