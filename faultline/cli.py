@@ -86,7 +86,12 @@ def show_diagnosis(failure: Failure, settings: Settings, cloud: bool | None = No
 @app.callback(invoke_without_command=True)
 def welcome(ctx: typer.Context) -> None:
     if ctx.invoked_subcommand is None:
-        output.print(ctx.get_help())
+        if sys.stdin.isatty() and sys.stdout.isatty():
+            from .tui import FaultlineApp
+
+            FaultlineApp(resolve_settings()).run()
+        else:
+            typer.echo(ctx.get_help())
 
 
 @app.command()

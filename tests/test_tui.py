@@ -1,0 +1,100 @@
+import asyncio
+import json
+
+import httpx
+import pytest
+from textual.widgets import ContentSwitcher, Input, TextArea
+
+from faultline import llm, tui
+from faultline.config import Settings, config_path, load_settings
+from faultline.llm import OpenAICompatible
+from faultline.storage import recent
+
+
+@pytest.fixture(autouse=True)
+def isolate(monkeypatch, tmp_path):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path / "state"))
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+
+
+@pytest.mark.parametrize("size", [(90, 28), (52, 22)])
+def test_launcher_navigation_offline_diagnosis_and_coffee(monkeypatch, size):
+    opened = []
+    monkeypatch.setattr(tui.webbrowser, "open", lambda url: opened.append(url) or True)
+
+    async def flow():
+        app = tui.FaultlineApp(Settings())
+        async with app.run_test(size=size) as pilot:
+            assert app.query_one("#editor", TextArea).has_focus
+            assert app.screen.has_class("compact") == (size[0] < 76)
+            await pilot.press("f1")
+            assert app.query_one(ContentSwitcher).current == "help"
+            await pilot.press("f4")
+            assert app.query_one("#open-coffee").has_focus
+            assert opened == []
+            await pilot.press("enter")
+            assert opened == ["https://buymeacoffee.com/"]
+            await pilot.press("f2")
+            app.query_one("#editor", TextArea).text = "FileNotFoundError: sample.txt"
+            await pilot.click("#analyze")
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            assert app.query_one("#result").display
+            assert recent(5)[0][-1] == "A required path could not be found."
+
+    asyncio.run(flow())
+
+
+def test_api_setup_preview_cancel_and_send(monkeypatch):
+    requests = []
+    secret = "test-session-secret-170"
+    model_result = {
+        "error_type": "Demo error",
+        "summary": f"An example with {secret}.",
+        "root_cause": "Something failed.",
+        "solution": "Review the error.",
+        "why": "The error explains the failure.",
+        "confidence": "low",
+    }
+
+    def inference(request):
+        requests.append(request)
+        assert request.headers["Authorization"] == f"Bearer {secret}"
+        messages = json.loads(request.content)["messages"]
+        assert json.loads(messages[1]["content"])["stderr"] == "Error with [REDACTED]"
+        return httpx.Response(200, json={"choices": [{"message": {"content": json.dumps(model_result)}}]})
+
+    monkeypatch.setattr(llm, "OpenAICompatible", lambda settings: OpenAICompatible(
+        settings, httpx.MockTransport(inference)
+    ))
+
+    async def flow():
+        app = tui.FaultlineApp(Settings())
+        async with app.run_test(size=(86, 26)) as pilot:
+            await pilot.press("f3")
+            app.query_one("#model", Input).value = "demo-model"
+            key = app.query_one("#api-key", Input)
+            assert key.password
+            key.value = secret
+            assert await pilot.click("#save-api")
+            assert key.value == ""
+            assert secret not in config_path().read_text(encoding="utf-8")
+            settings = load_settings()
+            assert (settings.provider, settings.model, settings.auto_cloud) == ("gemini", "demo-model", False)
+            await pilot.press("f2")
+            app.query_one("#editor", TextArea).text = f"Error with {secret}"
+            await pilot.click("#review-api")
+            assert isinstance(app.screen, tui.RequestReview)
+            assert secret not in app.screen.preview.plain
+            assert app.screen.query_one("#cancel").has_focus
+            await pilot.press("escape")
+            assert requests == []
+            await pilot.click("#review-api")
+            await pilot.click("#send")
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            assert len(requests) == 1
+            assert recent(5)[0][-1] == "An example with [REDACTED]."
+
+    asyncio.run(flow())
