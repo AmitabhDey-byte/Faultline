@@ -27,7 +27,26 @@ faultline
 
 The npm package bundles the Windows executable. Node.js is required for the npm launcher.
 
-### Linux x64
+### Debian and Ubuntu x64
+
+Set up the signed Faultline APT repository once.
+
+~~~bash
+base=https://amitabhdey-byte.github.io/Faultline/apt
+key="$(mktemp)" &&
+curl -fsSL "$base/faultline-archive-keyring.asc" -o "$key" &&
+sudo install -D -m 0644 "$key" /etc/apt/keyrings/faultline-archive-keyring.asc &&
+rm -f "$key" &&
+printf '%s\n' 'Types: deb' "URIs: $base/" 'Suites: ./' 'Architectures: amd64' \
+  'Signed-By: /etc/apt/keyrings/faultline-archive-keyring.asc' | \
+  sudo tee /etc/apt/sources.list.d/faultline.sources >/dev/null &&
+sudo apt update &&
+sudo apt install faultline
+~~~
+
+You can also download `faultline_0.3.0_amd64.deb` from the [release](https://github.com/AmitabhDey-byte/Faultline/releases/tag/v0.3.0) and install it from your download directory with `sudo apt install ./faultline_0.3.0_amd64.deb`.
+
+### Standalone Linux x64 archive
 
 From the directory containing the Linux release archive, extract and install the standalone binary.
 
@@ -218,7 +237,9 @@ python -m pip install -e '.[standalone]'
 python scripts/build_standalone.py
 ~~~
 
-On Windows, run `npm.cmd pack --pack-destination dist` after the standalone build. On Linux, the build writes the installable release archive to `dist/`. The terminal workspace and npm metadata use the supplied Buy Me a Coffee homepage. For a release that sends supporters to a specific creator, set the creator page URL in `faultline/tui.py` and `package.json`.
+On Windows, run `npm.cmd pack --pack-destination dist` after the standalone build. On Linux, the build writes the installable release archive to `dist/`. Run `python scripts/build_apt.py --signing-key <fingerprint>` with `dpkg-deb`, `apt-ftparchive`, and GnuPG to produce the signed APT assets in `dist/apt`. Use the existing Faultline archive key to sign updates, and publish the assets to `apt/` on the `apt-repository` branch used by GitHub Pages. Attach the `.deb` to the GitHub release for direct downloads.
+
+The terminal workspace and npm metadata use the supplied Buy Me a Coffee homepage. For a release that sends supporters to a specific creator, set the creator page URL in `faultline/tui.py` and `package.json`.
 
 ## Known limitations
 
