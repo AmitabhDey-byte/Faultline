@@ -4,6 +4,9 @@ typeset -ga preexec_functions precmd_functions
 
 _faultline_zsh_preexec() {
     _faultline_command=$1
+    if [[ -n ${FAULTLINE_TERMINAL_SESSION-} ]]; then
+        printf '\033]777;%s;reset\007' "${FAULTLINE_TERMINAL_SESSION##*/}"
+    fi
 }
 
 _faultline_zsh_precmd() {
@@ -12,7 +15,7 @@ _faultline_zsh_precmd() {
     _faultline_command=''
     if [[ $rc != 0 && $rc != 130 && -n $cmd && " $cmd " != ${~own_command} ]] &&
        whence -p faultline >/dev/null 2>&1; then
-        command faultline _hook "$rc" <<< "$cmd" || :
+        command "${FAULTLINE_TERMINAL_EXECUTABLE:-faultline}" _hook "$rc" <<< "$cmd" || :
     fi
     return 0
 }

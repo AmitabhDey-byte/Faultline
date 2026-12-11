@@ -1,6 +1,6 @@
 {
   "name": "faultline-terminal",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Interactive terminal diagnostics for Windows",
   "license": "MIT",
   "repository": "github:AmitabhDey-byte/Faultline",

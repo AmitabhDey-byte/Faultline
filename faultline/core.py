@@ -72,6 +72,7 @@ class Failure:
     status: int | None = None
     stdout: str | None = None
     stderr: str | None = None
+    terminal_output: str | None = None
 
     def redacted(self, key_env: str = "", *, secret: str = "") -> "Failure":
         return Failure(
@@ -79,6 +80,8 @@ class Failure:
             status=self.status,
             stdout=None if self.stdout is None else redact(self.stdout, key_env, secret=secret)[-CAPTURE_LIMIT:],
             stderr=None if self.stderr is None else redact(self.stderr, key_env, secret=secret)[-CAPTURE_LIMIT:],
+            terminal_output=(None if self.terminal_output is None
+                             else redact(self.terminal_output, key_env, secret=secret)[-CAPTURE_LIMIT:]),
         )
 
 
@@ -113,6 +116,7 @@ def preview_text(failure: Failure, label: str, endpoint: str, model: str) -> Tex
     for field, value in (
         ("Command", failure.command), ("Exit status", failure.status),
         ("Stdout tail", failure.stdout), ("Stderr tail", failure.stderr),
+        ("Terminal output tail", failure.terminal_output),
     ):
         if value is not None and value != "":
             preview.append(f"\n\n{field}\n", style="bold")
@@ -124,7 +128,8 @@ _MISSING_MODULE = re.compile(r"""ModuleNotFoundError:\s*No module named ['"]([\w
 
 
 def diagnose_local(failure: Failure) -> Diagnosis:
-    for output in (failure.stderr or "", failure.stdout or ""):
+    streams = (failure.stderr or "", failure.stdout or "", failure.terminal_output or "")
+    for output in streams:
         if module := _MISSING_MODULE.search(output):
             name = module[1]
             package = name.partition(".")[0]
@@ -141,7 +146,7 @@ def diagnose_local(failure: Failure) -> Diagnosis:
                 why="Installing the dependency in that interpreter’s environment makes it available to your script.",
                 confidence="high",
             )
-    output = f"{failure.stderr or ''}\n{failure.stdout or ''}"
+    output = "\n".join(streams)
     if failure.status == 127 or re.search(r": (?:command not found|not found)$", output, re.M):
         return Diagnosis(
             error_type="Command not found",

@@ -1,4 +1,5 @@
 import os
+import os
 import signal
 import sqlite3
 import sys
@@ -13,7 +14,7 @@ from rich.table import Table
 from rich.text import Text
 
 from . import __version__, shell, storage
-from .config import ConfigError, Settings, as_toml, config_path, load_settings, set_setting
+from .config import ConfigError, Settings, as_toml, config_path, load_settings, saved_api_key, set_setting
 from .core import COMMAND_LIMIT, Failure, diagnosis_text, preview_text, redact
 from .llm import analyze
 
@@ -59,26 +60,43 @@ def resolve_settings() -> Settings:
         return Settings(history_limit=0)
 
 
-def show_diagnosis(failure: Failure, settings: Settings, cloud: bool | None = None) -> None:
+def show_diagnosis(
+    failure: Failure, settings: Settings, cloud: bool | None = None, *, hook_prompt: bool = False,
+) -> None:
     target = settings.target
     key_env = target.key_env if target else ""
-    context = failure.redacted(key_env)
+    secret = saved_api_key(settings.provider)
+    context = failure.redacted(key_env, secret=secret)
     consent = False
+    reviewed = False
     if target and (not target.remote or cloud is not False):
-        consent = not target.remote or cloud is True or settings.auto_cloud
-        if not consent and sys.stderr.isatty():
+        key_available = not key_env or bool(secret or os.environ.get(key_env))
+        if not key_available:
+            warn(f"{target.label} needs an API key. Open Use API in Faultline or set {key_env}.")
+        else:
+            consent = not target.remote or cloud is True or settings.auto_cloud
+        if key_available and not consent and sys.stderr.isatty():
             preview = preview_text(context, target.label, target.endpoint, settings.model)
             terminal.print(Panel(preview, title="Faultline · API request", border_style="blue"))
-            consent = confirm("Send this diagnostic context?")
+            question = f"Ask Faultline to explain with {target.label}?" if hook_prompt else "Send this diagnostic context?"
+            consent = confirm(question)
+            reviewed = True
+            if hook_prompt and not consent:
+                return
     elif cloud:
         warn("API inference is unconfigured. Using local rules.")
-    result, provider_name, warning = analyze(context, settings, use_model=consent)
+    if hook_prompt and not reviewed:
+        label = f" with {target.label}" if consent and target else ""
+        question = f"Faultline · Command failed ({failure.status}). Ask Faultline to explain{label}?"
+        if not confirm(question, default=True):
+            return
+    result, provider_name, warning = analyze(context, settings, use_model=consent, api_key=secret)
     if warning:
         warn(warning)
-    content = diagnosis_text(result, provider_name, key_env)
+    content = diagnosis_text(result, provider_name, key_env, secret=secret)
     terminal.print(Panel(content, title="Faultline · Analysis", title_align="left", border_style="blue"))
     try:
-        storage.save(result, context.status, provider_name, settings.history_limit, key_env)
+        storage.save(result, context.status, provider_name, settings.history_limit, key_env, secret=secret)
     except (OSError, sqlite3.Error) as error:
         warn(f"could not save history. {redact(str(error))}")
 
@@ -103,16 +121,24 @@ def init(
     with checked():
         if not sys.platform.startswith("linux"):
             raise ConfigError("shell hooks are available in Bash and Zsh on Linux and WSL")
-        if shell_name is None:
-            chosen = shell.active_shell()
-        elif shell_name == "bash":
-            chosen = "bash"
-        elif shell_name == "zsh":
-            chosen = "zsh"
-        else:
-            raise ConfigError("--shell must be bash or zsh")
+        chosen = shell.select_shell(shell_name)
         path = shell.install(chosen, rc)
         output.print(f"Faultline is configured in {path}. Open a new {chosen} session to activate it.")
+
+
+@app.command("shell")
+def open_shell(
+    shell_name: Annotated[str | None, typer.Option("--shell", help="Shell to open, bash or zsh.")] = None,
+) -> None:
+    """Open an interactive Linux shell that can diagnose failed commands’ output."""
+    with checked():
+        if not sys.platform.startswith("linux") or not all(stream.isatty() for stream in (sys.stdin, sys.stdout, sys.stderr)):
+            raise ConfigError("faultline shell requires an interactive Linux terminal")
+        if os.environ.get("FAULTLINE_TERMINAL_SESSION"):
+            raise ConfigError("this terminal session already captures output")
+        from . import terminal_session
+
+        raise typer.Exit(terminal_session.run(shell.select_shell(shell_name), sys.argv[0]))
 
 
 @app.command()
@@ -233,8 +259,9 @@ def hook(status: int) -> None:
     command = sys.stdin.read(COMMAND_LIMIT * 2 + 1).rstrip("\n")
     if len(command) > COMMAND_LIMIT * 2:
         command = ""
-    if confirm(f"Faultline · Command failed ({status}). Ask Faultline to explain?", default=True):
-        show_diagnosis(Failure(command, status), settings)
+    from .terminal_session import output_tail
+
+    show_diagnosis(Failure(command, status, terminal_output=output_tail()), settings, hook_prompt=True)
 
 
 def main() -> None:

@@ -78,6 +78,10 @@ Use Tab and Shift+Tab to move focus, Enter to activate buttons, or F1–F4 to sw
 
 ## Bash and Zsh setup
 
+On Linux and WSL, run `faultline shell` to open a shell with automatic failure diagnosis and output capture. Run your commands normally inside it. You can choose Bash or Zsh with `faultline shell --shell bash` or `faultline shell --shell zsh`. Type `exit` to return to your original shell.
+
+To add the failure prompt to your existing shell startup file, run one of these commands.
+
 ~~~bash
 faultline init                 # Detect the current or configured shell
 faultline init --shell bash    # ~/.bashrc
@@ -86,7 +90,7 @@ faultline init --shell zsh     # $ZDOTDIR/.zshrc or ~/.zshrc
 
 Open a new interactive shell to activate the hook. Bash login shells need their login startup file to source `.bashrc`. For a custom startup path or a `ZDOTDIR` that your shell does not export, pass `--rc /path/to/.zshrc`. Re-running `init` refreshes the hook and keeps a single startup block.
 
-After a failed command, the hook asks whether to explain it. Press Enter or type `y` to accept. Bash uses interactive history to identify the command and preserves existing `PROMPT_COMMAND` entries. Zsh uses its `preexec` and `precmd` hook arrays. Shell hooks collect the command text and exit status only. Use `faultline run` or `faultline diagnose` for an explanation based on error output.
+After a failed command, the hook asks whether to explain it. With an API provider configured, review the context and type `y` to approve the request. Bash uses interactive history to identify the command and preserves existing `PROMPT_COMMAND` entries. Zsh uses its `preexec` and `precmd` hook arrays. The hook in a regular shell collects command text and exit status. `faultline shell` also keeps a bounded output tail in memory and resets it before each command.
 
 Set `faultline config auto_detect false` to disable automatic prompts. The change takes effect on the next detected failure. To remove the integration, delete the block between the Faultline comments in your startup file and restart the shell.
 
@@ -160,7 +164,7 @@ Faultline defaults to `http://127.0.0.1:11434/v1/chat/completions`. Set `offline
 
 ### Bring your own API key
 
-Open **Use API**, pick a provider and a Chat Completions model available to your account, and paste your API key. Faultline saves the provider and model. The masked key lasts for the current session. Set the matching environment variable to use a key across launches.
+Open **Use API**, pick a provider and a Chat Completions model available to your account, and paste your API key. Faultline saves the provider and model. On Linux, it stores the key in a `0600` file named `<provider>.key` in the Faultline configuration directory so the shell and CLI can use it. Delete that file to forget the saved key. On Windows, the key entered in the UI lasts for the current session. You can also supply a key through the matching environment variable.
 
 | Provider | Default key variable | API documentation |
 | --- | --- | --- |

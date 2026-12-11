@@ -207,6 +207,32 @@ def test_hook_is_inert_in_noninteractive_shell(shell_name):
     assert (result.returncode, result.stdout, result.stderr) == (1, b"", b"")
 
 
+@pytest.mark.parametrize("shell_name", ["bash", "zsh"])
+@linux_only
+def test_faultline_shell_diagnoses_terminal_output(shell_name):
+    if shutil.which(shell_name) is None:
+        pytest.skip(f"{shell_name} is not on PATH")
+    rc = Path.home() / f".{shell_name}rc"
+    rc.write_text("PS1='READY> '\nunset HISTFILE\n")
+    command = [str(CLI), "shell", "--shell", shell_name]
+    with terminal_session(command) as fd:
+        read_until(fd, b"READY> ")
+        fail = shlex.join([sys.executable, "-c", "open('missing-invoice.json')"])
+        os.write(fd, fail.encode() + b"\n")
+        shown = read_until(fd, b"Ask Faultline to explain? [Y/n]")
+        assert b"FileNotFoundError" in shown
+        os.write(fd, b"\n")
+        diagnosed = read_until(fd, b"READY> ")
+        assert b"A required path could not be found." in diagnosed
+
+        os.write(fd, b"(exit 17)\n")
+        read_until(fd, b"Ask Faultline to explain? [Y/n]")
+        os.write(fd, b"\n")
+        fresh = read_until(fd, b"READY> ")
+        assert b"The command exited with status 17." in fresh
+        assert b"A required path could not be found." not in fresh
+
+
 @linux_only
 def test_passthrough_preserves_terminal_file_descriptors():
     command = [str(CLI), "run", "--passthrough", "--", sys.executable,

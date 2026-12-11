@@ -32,6 +32,21 @@ def active_shell() -> Shell:
     raise ConfigError("could not detect Bash or Zsh. Pass --shell bash or --shell zsh.")
 
 
+def select_shell(name: str | None) -> Shell:
+    if name is None:
+        return active_shell()
+    if name == "bash" or name == "zsh":
+        return name
+    raise ConfigError("--shell must be bash or zsh")
+
+
+def hook_code(shell: Shell) -> str:
+    resource = files("faultline").joinpath("shell", f"{shell}.sh")
+    if not resource.is_file():
+        resource = Path(__file__).resolve().parents[1] / "shell" / f"{shell}.sh"
+    return resource.read_text(encoding="utf-8")
+
+
 def install(shell: Shell, rc: Path | None = None) -> Path:
     if rc is None:
         rc = (Path.home() / ".bashrc" if shell == "bash"
@@ -47,13 +62,10 @@ def install(shell: Shell, rc: Path | None = None) -> Path:
         raise ConfigError("the Faultline block in the shell startup file is incomplete or duplicated")
     if _START in markers and markers.index(_START) > markers.index(_END):
         raise ConfigError("the Faultline block in the shell startup file is out of order")
-    resource = files("faultline").joinpath("shell", f"{shell}.sh")
-    if not resource.is_file():
-        resource = Path(__file__).resolve().parents[1] / "shell" / f"{shell}.sh"
     script = (config_path().parent / f"{shell}.sh").absolute()
     if rc == script.resolve():
         raise ConfigError("choose a startup file distinct from Faultline’s installed shell hook")
-    write_private(script, resource.read_text(encoding="utf-8"))
+    write_private(script, hook_code(shell))
     source = f"[[ ! -r {shlex.quote(str(script))} ]] || source {shlex.quote(str(script))}"
     block = b"\n".join((_START, os.fsencode(source), _END, b""))
     if _START in markers:

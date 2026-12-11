@@ -1,5 +1,6 @@
 import os
 import sqlite3
+import sys
 import webbrowser
 from functools import partial
 from subprocess import DEVNULL, Popen
@@ -15,7 +16,7 @@ from textual.widgets import Button, ContentSwitcher, Footer, Input, Label, Selec
 from textual.worker import get_current_worker
 
 from . import __version__, storage
-from .config import API_PROVIDERS, ConfigError, Settings, configure_api
+from .config import API_PROVIDERS, ConfigError, Settings, configure_api, saved_api_key
 from .core import Failure, diagnosis_text, preview_text
 from .llm import analyze, valid_key
 from .shell import external_launch
@@ -26,7 +27,7 @@ _HELP = (
     ("Diagnose", "Paste an error to get a summary, probable cause, and suggested fix."),
     ("Use API", "Choose a Gemini, OpenAI, or Grok model. Review the request before sending terminal text."),
     ("faultline run -- COMMAND", "Run an executable and diagnose its captured output on failure."),
-    ("faultline init", "Install the automatic failure prompt in Bash or Zsh on Linux and WSL."),
+    ("faultline shell", "Open a Linux terminal session that captures failed commands’ output."),
     ("faultline history", "See saved diagnoses. Add --clear to delete them."),
     ("faultline --help", "See all commands and flags."),
 )
@@ -160,7 +161,9 @@ class FaultlineApp(App[None]):
                                 placeholder="A model enabled on your account", id="model")
                     yield Label("API key", id="key-label")
                     yield Input(password=True, id="api-key")
-                    yield Static("A key entered here stays in this session.", classes="hint")
+                    key_hint = ("Saved in a private file for your Linux user."
+                                if sys.platform.startswith("linux") else "A key entered here stays in this session.")
+                    yield Static(key_hint, classes="hint")
                     with Horizontal(classes="actions"):
                         yield Button("Save API settings", id="save-api", variant="primary")
                     yield Static(id="api-message", markup=False)
@@ -251,7 +254,7 @@ class FaultlineApp(App[None]):
         entered = field.value.strip()
         session_key = entered or (self.session_key if self.settings.provider == self.draft_provider else "")
         target = API_PROVIDERS[self.draft_provider]
-        key = session_key or os.environ.get(target.key_env, "")
+        key = session_key or saved_api_key(self.draft_provider) or os.environ.get(target.key_env, "")
         if not valid_key(key):
             self._message("#api-message", f"Enter an API key or set {target.key_env}.", error=True)
             field.focus()
@@ -261,7 +264,7 @@ class FaultlineApp(App[None]):
             self.query_one("#model", Input).focus()
             return
         try:
-            self.settings = configure_api(self.settings, self.draft_provider, model)
+            self.settings = configure_api(self.settings, self.draft_provider, model, key=entered)
         except (ConfigError, OSError) as error:
             self._message("#api-message", str(error), error=True)
             return
@@ -280,7 +283,7 @@ class FaultlineApp(App[None]):
             return
         settings = self.settings
         target = settings.target
-        secret = self.session_key
+        secret = self.session_key or saved_api_key(settings.provider)
         key_env = target.key_env if target else ""
         context = Failure(stderr=editor.text).redacted(key_env, secret=secret)
         launch = partial(self._start_diagnosis, context, settings, key_env, secret)

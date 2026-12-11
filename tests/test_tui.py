@@ -1,11 +1,14 @@
 import asyncio
 import json
+import sys
 
 import httpx
 import pytest
 from textual.widgets import ContentSwitcher, Input, TextArea
+from typer.testing import CliRunner
 
 from faultline import llm, tui
+from faultline.cli import app as cli_app
 from faultline.config import Settings, config_path, load_settings
 from faultline.llm import OpenAICompatible
 from faultline.storage import recent
@@ -44,7 +47,6 @@ def test_launcher_navigation_offline_diagnosis_and_coffee(monkeypatch, size):
             assert recent(5)[0][-1] == "A required path could not be found."
 
     asyncio.run(flow())
-
 
 def test_api_setup_preview_cancel_and_send(monkeypatch):
     requests = []
@@ -98,3 +100,12 @@ def test_api_setup_preview_cancel_and_send(monkeypatch):
             assert recent(5)[0][-1] == "An example with [REDACTED]."
 
     asyncio.run(flow())
+
+    if sys.platform.startswith("linux"):
+        key_path = config_path().with_name("gemini.key")
+        assert key_path.stat().st_mode & 0o777 == 0o600
+        response = CliRunner().invoke(cli_app, ["diagnose", "--cloud", f"Error with {secret}"])
+        assert response.exit_code == 0, response.output
+        assert "Provider: Gemini" in response.output
+        assert secret not in response.output
+        assert len(requests) == 2

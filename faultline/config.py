@@ -1,6 +1,8 @@
 import json
 import os
 import re
+import stat
+import sys
 import tempfile
 import tomllib
 from dataclasses import dataclass
@@ -196,6 +198,21 @@ def write_private(path: Path, contents: str) -> None:
         temp.unlink(missing_ok=True)
 
 
+def saved_api_key(provider: str) -> str:
+    if not sys.platform.startswith("linux") or provider not in API_PROVIDERS:
+        return ""
+    path = config_path().with_name(f"{provider}.key")
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(descriptor, "r", encoding="utf-8") as file:
+            info = os.fstat(file.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+                return ""
+            return file.read(4097).strip() if info.st_size <= 4096 else ""
+    except (OSError, UnicodeError):
+        return ""
+
+
 def set_setting(settings: Settings, key: str, raw: str) -> Settings:
     values = settings.model_dump()
     if key not in values:
@@ -218,9 +235,13 @@ def set_setting(settings: Settings, key: str, raw: str) -> Settings:
     return updated
 
 
-def configure_api(settings: Settings, provider: str, model: str) -> Settings:
+def configure_api(settings: Settings, provider: str, model: str, key: str = "") -> Settings:
     if provider not in API_PROVIDERS:
         raise ConfigError("choose Gemini, OpenAI, or Grok")
     updated = validate({**settings.model_dump(), "provider": provider, "model": model, "auto_cloud": False})
+    if key and sys.platform.startswith("linux"):
+        if len(key) > 4096:
+            raise ConfigError("API key exceeds 4096 characters")
+        write_private(config_path().with_name(f"{provider}.key"), key)
     write_private(config_path(), as_toml(updated))
     return updated
