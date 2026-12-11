@@ -4,6 +4,8 @@ Faultline explains failed commands on Windows and Linux. It opens an interactive
 
 Faultline keeps diagnosis close to the command. It shows its confidence and leaves decisions and fixes to you.
 
+![Faultline terminal with a pixel owl, block-letter heading, and traceback editor](docs/faultline-terminal.png)
+
 ## Features
 
 - Interactive terminal workspace for diagnosis, API setup, help, and Buy Me a Coffee.
@@ -18,10 +20,10 @@ Faultline keeps diagnosis close to the command. It shows its confidence and leav
 
 ### Windows x64
 
-In PowerShell, install the built npm tarball from its download location.
+With Node.js 18 or newer installed, run the following in PowerShell.
 
 ~~~powershell
-npm.cmd install -g .\faultline-terminal-0.3.0.tgz
+npm.cmd install --global faultline-terminal
 faultline
 ~~~
 
@@ -44,7 +46,7 @@ sudo apt update &&
 sudo apt install faultline
 ~~~
 
-You can also download `faultline_0.3.0_amd64.deb` from the [release](https://github.com/AmitabhDey-byte/Faultline/releases/tag/v0.3.0) and install it from your download directory with `sudo apt install ./faultline_0.3.0_amd64.deb`.
+You can also download `faultline_0.3.5_amd64.deb` and install it from your download directory with `sudo apt install ./faultline_0.3.5_amd64.deb`. [Latest release](https://github.com/AmitabhDey-byte/Faultline/releases/latest)
 
 ### Standalone Linux x64 archive
 
@@ -52,7 +54,7 @@ From the directory containing the Linux release archive, extract and install the
 
 ~~~bash
 unpack="$(mktemp -d)"
-tar -xzf faultline-0.3.0-linux-x64.tar.gz -C "$unpack"
+tar -xzf faultline-0.3.5-linux-x64.tar.gz -C "$unpack"
 sudo install -m 0755 "$unpack/faultline" /usr/local/bin/faultline
 faultline
 ~~~
@@ -74,7 +76,7 @@ You can also install into an active virtual environment with `python -m pip inst
 
 Run `faultline` in a terminal. **Diagnose** opens a multiline editor for error text. **Use API** configures a direct provider. **Help** lists common workflows. **Buy Me a Coffee** shows the support link and opens it on request.
 
-Use Tab and Shift+Tab to move focus, Enter to activate buttons, or F1–F4 to switch views. Ctrl+Q exits. Run `faultline --help` to see the command-line options.
+Use Tab and Shift+Tab to move focus and Enter to activate buttons. F1 opens Help, F2 opens Diagnose, F3 opens Use API, and F4 opens Support. Ctrl+G focuses the menu so you can move with the arrow keys and select with Enter. Ctrl+Q exits. Run `faultline --help` to see the command-line options.
 
 ## Bash and Zsh setup
 

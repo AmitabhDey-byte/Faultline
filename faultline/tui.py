@@ -12,7 +12,7 @@ from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.events import Resize
 from textual.screen import ModalScreen
-from textual.widgets import Button, ContentSwitcher, Footer, Input, Label, Select, Static, TextArea
+from textual.widgets import Button, ContentSwitcher, Footer, Input, Label, Static, TextArea
 from textual.worker import get_current_worker
 
 from . import __version__, storage
@@ -20,8 +20,9 @@ from .config import API_PROVIDERS, ConfigError, Settings, configure_api, saved_a
 from .core import Failure, diagnosis_text, preview_text
 from .llm import analyze, valid_key
 from .shell import external_launch
+from .tui_art import AMBER, owl, wordmark
 
-COFFEE_URL = "buymeacoffee.com/amitabh_dey"
+COFFEE_URL = "https://buymeacoffee.com/amitabh_dey"
 
 _HELP = (
     ("Diagnose", "Paste an error to get a summary, probable cause, and suggested fix."),
@@ -64,79 +65,130 @@ class FaultlineApp(App[None]):
     TITLE = "Faultline"
     ENABLE_COMMAND_PALETTE = False
     BINDINGS = [
-        Binding("f1", "view('help')", "Help"),
-        Binding("f2", "view('diagnose')", "Diagnose"),
-        Binding("f3", "view('api')", "Use API"),
-        Binding("f4", "view('support')", "Support"),
-        Binding("ctrl+q", "quit", "Quit", priority=True),
+        Binding("f1", "view('help')", "Help", key_display="F1", priority=True),
+        Binding("f2", "view('diagnose')", "Diagnose", key_display="F2", priority=True),
+        Binding("f3", "view('api')", "Use API", key_display="F3", priority=True),
+        Binding("f4", "view('support')", "Support", key_display="F4", priority=True),
+        Binding("ctrl+g", "focus_menu", "Menu", key_display="Ctrl+G", priority=True),
+        Binding("ctrl+q", "quit", "Quit", key_display="Ctrl+Q", priority=True),
+        Binding("left", "move_menu(-1, 0)", show=False, priority=True),
+        Binding("right", "move_menu(1, 0)", show=False, priority=True),
+        Binding("up", "move_menu(0, -1)", show=False, priority=True),
+        Binding("down", "move_menu(0, 1)", show=False, priority=True),
+        Binding("q", "quit_from_controls", show=False),
     ]
     CSS = """
-    $ink: #edf4fc;
-    $muted-ink: #a9b8ce;
-    $canvas: #101620;
-    $card: #182332;
-    $outline: #51607a;
-    $amber: #ffc579;
-    $teal: #86e6d2;
+    $ink: #f3ecdf;
+    $muted-ink: #abb8c9;
+    $canvas: #10141b;
+    $card: #18212c;
+    $editor: #111923;
+    $outline: #49596e;
+    $amber: #ffbf73;
+    $amber-surface: #312820;
+    $teal: #9bdfd3;
     Screen { background: $canvas; color: $ink; align: center top; }
-    #layout { width: 100%; max-width: 92; height: 1fr; padding: 0 2; }
-    #identity { height: 3; border-bottom: solid $outline; }
-    #brand, #indicator {
-        width: 1fr; height: 2; content-align: left middle; text-overflow: ellipsis;
+    #layout { width: 100%; max-width: 108; height: 1fr; padding: 0 2; }
+    Screen.expanded #layout { padding-top: 1; }
+    #masthead { height: auto; }
+    #lockup {
+        height: 6; width: 100%; align: center middle;
+        overflow: hidden hidden;
     }
-    #indicator { color: $teal; content-align: right middle; }
-    #nav { layout: grid; grid-size: 4; grid-columns: 1fr; grid-gutter: 0 1; height: 3; margin: 1 0; }
-    Screen.compact #nav { grid-size: 2; height: 6; margin: 0 0 1 0; }
+    #banner { width: 68; height: 6; }
+    #owl { display: none; width: 21; height: 7; margin-right: 3; }
+    Screen.expanded #lockup { height: 7; }
+    Screen.expanded #owl { display: block; }
+    #statusbar { width: 100%; height: 1; }
+    #owl-mark, #wordmark, #version { width: auto; height: 1; margin-right: 1; }
+    #wordmark { display: none; color: $amber; text-style: bold; }
+    #version { color: $muted-ink; }
+    Screen.expanded #owl-mark { display: none; }
+    Screen.expanded #statusbar { margin-top: 1; }
+    Screen.small-brand #lockup, Screen.tools #lockup { display: none; }
+    Screen.small-brand #statusbar, Screen.tools #statusbar { margin-top: 0; }
+    Screen.small-brand #wordmark, Screen.tools #wordmark, Screen.tools #owl-mark { display: block; }
+    #nav { layout: grid; grid-size: 4; grid-columns: 1fr; grid-gutter: 0 1; height: 3; margin: 0 0 1 0; }
+    Screen.expanded #nav { margin-top: 1; }
+    Screen.compact #nav { grid-size: 2; height: 6; }
     Screen.compact #layout { padding: 0 1; }
+    Screen.short #nav { margin: 0 0 1 0; }
+    Screen.short #layout { padding-top: 0; }
     Button {
-        background: $card; color: $ink; border: none; min-width: 0;
+        background: $card; color: $ink; border: tall $outline; min-width: 0;
         height: 3; padding: 0 1; text-style: bold;
     }
     #nav Button { width: 100%; }
-    #nav Button.selected { background: $teal; color: $canvas; }
-    Button.-primary { background: $amber; color: $canvas; }
-    Button:hover { tint: white 12%; }
-    Button:focus { border: tall $amber; }
+    #nav Button.selected, #provider Button.selected {
+        background: $amber-surface; color: $amber; border: tall $amber-surface;
+    }
+    #provider { layout: grid; grid-size: 3; grid-columns: 1fr; grid-gutter: 0 1; height: 3; }
+    #provider Button { width: 100%; }
+    Screen.narrow #provider Button { padding: 0; }
+    Button.-primary { background: $amber; color: $canvas; border: tall $amber; }
+    Button:hover { tint: white 9%; }
+    Button:focus, #nav Button.selected:focus, #provider Button.selected:focus { border: tall $teal; }
     Button.-active { tint: white 28%; }
-    #views { height: 1fr; }
-    .page { padding: 0 1 1 1; }
+    #views { height: 1fr; background: $card; border: round $outline; }
+    .page { padding: 0 1 0 1; }
+    .page, TextArea, #preview {
+        scrollbar-background: $editor;
+        scrollbar-color: $outline;
+        scrollbar-color-hover: $teal;
+        scrollbar-color-active: $teal;
+        scrollbar-size-vertical: 1;
+    }
     .section-title { text-style: bold; color: $ink; }
     .hint { color: $muted-ink; height: auto; }
     .actions { height: 3; margin: 1 0 0 0; }
     .actions Button { width: auto; margin-right: 1; }
-    #editor { height: 6; margin: 1 0 0 0; }
-    Screen.compact #editor { height: 4; margin: 0; }
-    Screen.compact #diagnose .hint { display: none; }
-    TextArea, Input, SelectCurrent {
-        background: $card; color: $ink; border: tall $outline;
+    #api .actions { margin-top: 0; }
+    Screen.narrow #diagnose .actions { layout: vertical; height: auto; }
+    #editor { height: 5; }
+    Screen.expanded #editor { height: 9; }
+    Screen.compact #editor, Screen.short #editor { height: 4; }
+    Screen.short .actions { margin-top: 0; }
+    TextArea, Input {
+        background: $editor; color: $ink; border: tall $outline;
     }
-    TextArea:focus, Input:focus, Select:focus SelectCurrent { border: tall $teal; }
-    #result { margin-top: 1; height: auto; padding: 1 2; border-left: thick $teal; background: $card; }
-    #progress, #api-message, #support-message { height: auto; color: $muted-ink; margin-top: 1; }
+    TextArea:focus, Input:focus { border: tall $teal; }
+    #result { margin-top: 1; height: auto; padding: 1 2; border-left: thick $teal; background: $editor; }
+    #progress, #api-message, #support-message { height: auto; color: $teal; }
     .error { color: #ffb3b3 !important; }
     #help-detail { margin: 1 0; height: auto; }
     #coffee-link { color: $teal; margin-top: 1; height: auto; }
-    Footer { background: $card; color: $muted-ink; }
+    Footer { background: $canvas; color: $muted-ink; }
+    #compact-keys { display: none; dock: bottom; height: 1; color: $muted-ink; }
+    #compact-keys Button { width: auto; height: 1; padding: 0 1; border: none; background: $canvas; color: $amber; }
+    #compact-keys Button:focus { color: $teal; text-style: underline; }
+    #compact-views { width: auto; padding-left: 1; }
+    Screen.compact Footer { display: none; }
+    Screen.compact #compact-keys { display: block; }
     RequestReview { align: center middle; background: $canvas 80%; }
     #review {
-        background: $card; width: 90%; max-width: 78; height: 75%;
-        padding: 1 2; border: round $teal;
+        background: $card; width: 90%; max-width: 78; height: 80%;
+        padding: 1 1; border: round $teal;
     }
-    #preview { height: 1fr; margin-top: 1; }
+    #preview { height: 1fr; margin-top: 1; background: $editor; padding: 0 1; }
     """
 
     def __init__(self, settings: Settings) -> None:
         super().__init__()
         self.settings = settings
         self.session_key = ""
-        self.draft_provider = settings.provider if settings.provider in API_PROVIDERS else "gemini"
+        self.draft_provider = settings.provider if settings.provider in API_PROVIDERS else None
         self.busy = False
 
     def compose(self) -> ComposeResult:
         with Vertical(id="layout"):
-            with Horizontal(id="identity"):
-                yield Static(Text.assemble(("╱ ", "bold #ffc579"), ("Faultline", "bold"), f"  {__version__}"), id="brand")
-                yield Static(id="indicator", markup=False)
+            with Vertical(id="masthead"):
+                with Horizontal(id="lockup"):
+                    yield Static(owl(), id="owl")
+                    yield Static(wordmark(), id="banner")
+                with Horizontal(id="statusbar"):
+                    yield Static(Text("◉▾◉", style=AMBER), id="owl-mark")
+                    yield Static("Faultline", id="wordmark")
+                    yield Static(f"v{__version__}", id="version")
             with Vertical(id="nav"):
                 yield Button("Diagnose", id="nav-diagnose", classes="selected")
                 yield Button("Use API", id="nav-api")
@@ -144,9 +196,8 @@ class FaultlineApp(App[None]):
                 yield Button("Buy Me a Coffee", id="nav-support")
             with ContentSwitcher(initial="diagnose", id="views"):
                 with VerticalScroll(id="diagnose", classes="page"):
-                    yield Label("Paste an error", classes="section-title")
-                    yield Static("Paste an error or the output from a failed command.", classes="hint")
-                    yield TextArea(id="editor", tab_behavior="focus")
+                    yield Label("Error output", classes="section-title")
+                    yield TextArea(id="editor", tab_behavior="focus", show_line_numbers=True)
                     with Horizontal(classes="actions"):
                         yield Button("Diagnose offline", id="analyze", variant="primary")
                         yield Button("Review API request", id="review-api")
@@ -154,34 +205,49 @@ class FaultlineApp(App[None]):
                     yield Static(id="result")
                 with VerticalScroll(id="api", classes="page"):
                     yield Label("Model provider", classes="section-title")
-                    yield Select([(target.label, name) for name, target in API_PROVIDERS.items()],
-                                 allow_blank=False, value=self.draft_provider, id="provider")
+                    with Horizontal(id="provider"):
+                        for name, target in API_PROVIDERS.items():
+                            yield Button(target.label, id=f"provider-{name}",
+                                         classes="selected" if name == self.draft_provider else "")
                     yield Label("Model ID", id="model-label")
                     yield Input(self._draft_model(),
-                                placeholder="A model enabled on your account", id="model")
+                                placeholder="A model enabled on your account", id="model",
+                                disabled=self.draft_provider is None)
                     yield Label("API key", id="key-label")
-                    yield Input(password=True, id="api-key")
+                    yield Input(password=True, id="api-key", disabled=self.draft_provider is None)
                     key_hint = ("Saved in a private file for your Linux user."
                                 if sys.platform.startswith("linux") else "A key entered here stays in this session.")
                     yield Static(key_hint, classes="hint")
                     with Horizontal(classes="actions"):
-                        yield Button("Save API settings", id="save-api", variant="primary")
+                        yield Button("Save API settings", id="save-api", variant="primary",
+                                     disabled=self.draft_provider is None)
                     yield Static(id="api-message", markup=False)
                 with VerticalScroll(id="help", classes="page"):
-                    yield Label("Help", classes="section-title")
+                    yield Label("Keyboard shortcuts", classes="section-title")
                     guide = Text()
+                    guide.append("Tab / Shift+Tab", style=f"bold {AMBER}")
+                    guide.append("  Move focus\n")
+                    guide.append("F1–F4", style=f"bold {AMBER}")
+                    guide.append("  Switch views\n")
+                    guide.append("Ctrl+G", style=f"bold {AMBER}")
+                    guide.append("  Focus the menu. Use arrows and Enter to select.\n")
+                    guide.append("Ctrl+Q", style=f"bold {AMBER}")
+                    guide.append("  Quit\n\n")
                     for command, help_text in _HELP:
-                        guide.append(command + "\n", style="bold")
+                        guide.append(command + "\n", style=f"bold {AMBER}")
                         guide.append(help_text + "\n\n")
                     yield Static(guide, id="help-detail")
                 with VerticalScroll(id="support", classes="page"):
                     yield Label("Buy Me a Coffee", classes="section-title")
-                    yield Static("Support the project through Buy Me a Coffee.", classes="hint")
                     yield Static(COFFEE_URL, id="coffee-link", markup=False)
                     with Horizontal(classes="actions"):
                         yield Button("Open in browser", id="open-coffee", variant="primary")
                     yield Static(id="support-message", markup=False)
         yield Footer()
+        with Horizontal(id="compact-keys"):
+            yield Button("Ctrl+G Menu", id="compact-menu")
+            yield Button("Ctrl+Q Quit", id="compact-quit")
+            yield Static("F1–F4 Views", id="compact-views")
 
     def on_mount(self) -> None:
         self.query_one("#result").display = False
@@ -189,38 +255,82 @@ class FaultlineApp(App[None]):
         self.query_one("#editor", TextArea).focus()
 
     def on_resize(self, event: Resize) -> None:
-        self.screen.set_class(event.size.width < 76, "compact")
+        width, height = event.size
+        screen = self.screen_stack[0]
+        screen.set_class(width < 76, "compact")
+        screen.set_class(width < 46, "narrow")
+        screen.set_class(width < 76 or height < 23, "small-brand")
+        screen.set_class(width >= 98 and height >= 28, "expanded")
+        screen.set_class(height < 20, "short")
+        screen.query_one("#nav-support", Button).label = "Support" if width < 42 or 76 <= width < 88 else "Buy Me a Coffee"
+        screen.query_one("#compact-views", Static).display = width >= 42
+
+    def action_focus_menu(self) -> None:
+        if not isinstance(self.screen, RequestReview):
+            self.screen.set_focus(self.query_one("#nav Button.selected", Button))
+
+    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        if action == "move_menu":
+            focused = self.focused
+            return isinstance(focused, Button) and (focused.id or "").startswith(("nav-", "provider-"))
+        return super().check_action(action, parameters)
+
+    def action_move_menu(self, horizontal: int, vertical: int) -> None:
+        focused = self.focused
+        if focused is None or focused.parent is None:
+            return
+        buttons = list(focused.parent.query(Button))
+        columns = 2 if focused.parent.id == "nav" and self.screen.has_class("compact") else len(buttons)
+        index = buttons.index(focused) + horizontal + vertical * columns
+        self.screen.set_focus(buttons[index % len(buttons)])
+
+    def action_quit_from_controls(self) -> None:
+        if not isinstance(self.focused, (TextArea, Input)):
+            self.exit()
 
     def action_view(self, view: str) -> None:
         if isinstance(self.screen, RequestReview):
             return
         self.query_one("#views", ContentSwitcher).current = view
+        self.screen.set_class(view != "diagnose", "tools")
         for button in self.query("#nav Button"):
             button.set_class(button.id == f"nav-{view}", "selected")
-        selector = {"diagnose": "#editor", "api": "#provider", "help": "#nav-help", "support": "#open-coffee"}
-        self.query_one(selector[view]).focus()
+        if view == "api":
+            choice = f"#provider-{self.draft_provider}" if self.draft_provider else "#provider Button"
+        else:
+            choice = {"diagnose": "#editor", "help": "#nav-help", "support": "#open-coffee"}[view]
+        self.query_one(choice).focus()
 
-    def on_select_changed(self, event: Select.Changed) -> None:
-        if event.select.id == "provider" and isinstance(event.value, str):
-            if event.value != self.draft_provider:
-                self.draft_provider = event.value
-                self.query_one("#model", Input).value = self._draft_model()
-                self.query_one("#api-key", Input).value = ""
-                self._message("#api-message", "")
-            self._key_hint()
+    def _choose_provider(self, provider: str) -> None:
+        model = self.query_one("#model", Input)
+        key = self.query_one("#api-key", Input)
+        if provider != self.draft_provider:
+            self.draft_provider = provider
+            model.value = self._draft_model()
+            key.value = ""
+            self._message("#api-message", "")
+        for button in self.query("#provider Button"):
+            button.set_class(button.id == f"provider-{provider}", "selected")
+        model.disabled = key.disabled = False
+        self.query_one("#save-api", Button).disabled = False
+        self._key_hint()
+        model.focus()
 
     def _draft_model(self) -> str:
+        if self.draft_provider is None:
+            return ""
         if self.settings.provider == self.draft_provider:
             return self.settings.model
         return API_PROVIDERS[self.draft_provider].suggested_model
 
     def _key_hint(self) -> None:
-        key_env = API_PROVIDERS[self.draft_provider].key_env
-        self.query_one("#api-key", Input).placeholder = f"Paste a key or set {key_env}"
+        target = API_PROVIDERS[self.draft_provider] if self.draft_provider else None
+        self.query_one("#api-key", Input).placeholder = (
+            f"Paste a key or set {target.key_env}" if target else "Choose a provider above"
+        )
 
     def _update_provider(self) -> None:
         target = self.settings.target
-        self.query_one("#indicator", Static).update(target.label if target else "Local rules")
         self.query_one("#review-api", Button).display = bool(target and target.remote)
         self._key_hint()
 
@@ -235,6 +345,12 @@ class FaultlineApp(App[None]):
         button = event.button.id or ""
         if button.startswith("nav-"):
             self.action_view(button.removeprefix("nav-"))
+        elif button.startswith("provider-"):
+            self._choose_provider(button.removeprefix("provider-"))
+        elif button == "compact-menu":
+            self.action_focus_menu()
+        elif button == "compact-quit":
+            self.exit()
         elif button == "save-api":
             self._save_api()
         elif button in {"analyze", "review-api"}:
@@ -252,6 +368,8 @@ class FaultlineApp(App[None]):
             self._message("#support-message", "Opening in your browser." if opened else "Copy the link into your browser.")
 
     def _save_api(self) -> None:
+        if self.draft_provider is None:
+            return
         model = self.query_one("#model", Input).value.strip()
         field = self.query_one("#api-key", Input)
         entered = field.value.strip()

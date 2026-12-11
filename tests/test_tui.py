@@ -31,9 +31,15 @@ def test_launcher_navigation_offline_diagnosis_and_coffee(monkeypatch, size):
         async with app.run_test(size=size) as pilot:
             assert app.query_one("#editor", TextArea).has_focus
             assert app.screen.has_class("compact") == (size[0] < 76)
+            await pilot.press("q")
+            assert app.query_one("#editor", TextArea).text == "q"
             await pilot.press("f1")
             assert app.query_one(ContentSwitcher).current == "help"
-            await pilot.press("f4")
+            if size[0] < 76:
+                assert await pilot.click("#compact-menu")
+                assert app.query_one("#nav-help").has_focus
+            await pilot.press("ctrl+g", "right", "enter")
+            assert app.query_one(ContentSwitcher).current == "support"
             assert app.query_one("#open-coffee").has_focus
             assert opened == []
             await pilot.press("enter")
@@ -75,12 +81,23 @@ def test_api_setup_preview_cancel_and_send(monkeypatch):
         app = tui.FaultlineApp(Settings())
         async with app.run_test(size=(86, 26)) as pilot:
             await pilot.press("f3")
-            assert app.query_one("#model", Input).value == "gemini-3.5-flash-lite"
+            model = app.query_one("#model", Input)
+            assert model.disabled
+            for keys, expected in (
+                (("right", "right", "enter"), "grok-4.3"),
+                (("f3", "left", "enter"), "gpt-6-luna"),
+                (("f3", "left", "enter"), "gemini-3.5-flash-lite"),
+            ):
+                await pilot.press(*keys)
+                assert model.value == expected
             app.query_one("#model", Input).value = "demo-model"
             key = app.query_one("#api-key", Input)
             assert key.password
             key.value = secret
-            assert await pilot.click("#save-api")
+            key.focus()
+            await pilot.press("tab")
+            assert app.query_one("#save-api").has_focus
+            await pilot.press("enter")
             assert key.value == ""
             assert secret not in config_path().read_text(encoding="utf-8")
             settings = load_settings()
@@ -88,13 +105,17 @@ def test_api_setup_preview_cancel_and_send(monkeypatch):
             await pilot.press("f2")
             app.query_one("#editor", TextArea).text = f"Error with {secret}"
             await pilot.click("#review-api")
+            await pilot.pause()
             assert isinstance(app.screen, tui.RequestReview)
             assert secret not in app.screen.preview.plain
             assert app.screen.query_one("#cancel").has_focus
             await pilot.press("escape")
             assert requests == []
             await pilot.click("#review-api")
-            await pilot.click("#send")
+            await pilot.pause()
+            await pilot.press("tab")
+            assert app.screen.query_one("#send").has_focus
+            await pilot.press("enter")
             await app.workers.wait_for_complete()
             await pilot.pause()
             assert len(requests) == 1
