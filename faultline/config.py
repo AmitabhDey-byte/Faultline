@@ -4,6 +4,7 @@ import re
 import stat
 import sys
 import tempfile
+import time
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
@@ -12,12 +13,14 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
+from .backends import HOSTED_ENDPOINT
+
 
 class ConfigError(ValueError):
     pass
 
 
-ProviderName = Literal["local", "offline", "gemini", "openai", "grok", "openai-compatible"]
+ProviderName = Literal["local", "offline", "hosted", "gemini", "openai", "grok", "openrouter", "openai-compatible"]
 _LOOPBACK = {"127.0.0.1", "::1"}
 
 
@@ -41,6 +44,8 @@ API_PROVIDERS = {
         ("openai", "OpenAI", "https://api.openai.com/v1/chat/completions",
          "OPENAI_API_KEY", "gpt-6-luna", "low"),
         ("grok", "Grok", "https://api.x.ai/v1/chat/completions", "XAI_API_KEY", "grok-4.3", "none"),
+        ("openrouter", "OpenRouter", "https://openrouter.ai/api/v1/chat/completions",
+         "OPENROUTER_API_KEY", "openrouter/free", ""),
     )
 }
 
@@ -136,7 +141,13 @@ class Settings(BaseModel):
             return InferenceTarget("Offline model", self.offline_endpoint, remote=False)
         if self.provider == "openai-compatible":
             return InferenceTarget("Cloud LLM", self.endpoint, self.api_key_env)
+        if self.provider == "hosted":
+            return InferenceTarget("Faultline Hosted", HOSTED_ENDPOINT, suggested_model="faultline")
         return API_PROVIDERS[self.provider]
+
+    @property
+    def effective_model(self) -> str:
+        return "faultline" if self.provider == "hosted" else self.model
 
 
 def app_dir(variable: str, default: str) -> Path:
@@ -172,7 +183,11 @@ def load_settings() -> Settings:
         with config_path().open("rb") as file:
             values = tomllib.load(file)
     except FileNotFoundError:
-        return Settings()
+        for provider in ("openrouter", "openai", "gemini", "grok"):
+            target = API_PROVIDERS[provider]
+            if os.environ.get(target.key_env):
+                return Settings(provider=provider, model=target.suggested_model)
+        return Settings(provider="hosted")
     except (tomllib.TOMLDecodeError, UnicodeError) as error:
         raise ConfigError("invalid TOML in the Faultline configuration") from error
     values.pop("cloud_url", None)
@@ -198,7 +213,14 @@ def write_private(path: Path, contents: str) -> None:
     try:
         with file:
             file.write(contents)
-        temp.replace(path)
+        for attempt in range(4):
+            try:
+                temp.replace(path)
+                break
+            except PermissionError as error:
+                if os.name != "nt" or getattr(error, "winerror", None) not in {5, 32, 33} or attempt == 3:
+                    raise
+                time.sleep(0.025 * (attempt + 1))
     finally:
         temp.unlink(missing_ok=True)
 
@@ -234,6 +256,8 @@ def set_setting(settings: Settings, key: str, raw: str) -> Settings:
         raise ConfigError(f"{key} expects a {type(values[key]).__name__} value") from None
     if key in {"provider", "endpoint", "model", "api_key_env"} and value != values[key]:
         values["auto_cloud"] = False
+    if key == "provider" and raw in API_PROVIDERS and not values["model"]:
+        values["model"] = API_PROVIDERS[raw].suggested_model
     values[key] = value
     updated = validate(values)
     write_private(config_path(), as_toml(updated))
@@ -242,7 +266,7 @@ def set_setting(settings: Settings, key: str, raw: str) -> Settings:
 
 def configure_api(settings: Settings, provider: str, model: str, key: str = "") -> Settings:
     if provider not in API_PROVIDERS:
-        raise ConfigError("choose Gemini, OpenAI, or Grok")
+        raise ConfigError("choose Gemini, OpenAI, Grok, or OpenRouter")
     updated = validate({**settings.model_dump(), "provider": provider, "model": model, "auto_cloud": False})
     if key and sys.platform.startswith("linux"):
         if len(key) > 4096:

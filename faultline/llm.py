@@ -16,6 +16,9 @@ _SYSTEM = (
     "A non-null stream may be only a tail. State uncertainty when evidence is missing. "
     "If Git context is present, ahead and behind refer to the locally recorded upstream. "
     "Remote access evidence may describe a failed attempt and does not establish permission to push. "
+    "When pipeline context is supplied, distinguish the shell's overall status from stage statuses. "
+    "Use observed stages to locate failures and treat expected nonzero statuses as outcomes. "
+    "The terminal output tail is shared across stages. Attribute it to a stage only when the text supports that. "
     "Never claim to have run a command or verified a fix. Avoid repeating secrets. "
     "Return only a JSON object with short strings named error_type, summary, root_cause, "
     "solution, why, and confidence. Confidence must be low, medium, or high. "
@@ -48,19 +51,31 @@ class OpenAICompatible:
                 raise InferenceError(f"{target.key_env} is unset or empty")
             if not valid_key(key):
                 raise InferenceError(f"{target.key_env} is not a valid bearer token")
+        instructions = _SYSTEM
+        patch_review = bool(context.grounding and context.grounding.get("patch_review"))
+        if patch_review:
+            instructions += (
+                " If the supplied source supports a small correction, include a patch object with "
+                "plain_explanation, target_file (the exact project-relative file), start_line and end_line "
+                "(inclusive, 1-indexed), replacement_lines (array of complete lines with indentation), "
+                "and confidence (low, medium, or high). Use at most 25 total changed lines within the visible "
+                "source window. Never edit redacted lines. Omit patch when evidence is insufficient."
+            )
         payload = {
-            "model": settings.model,
+            "model": settings.effective_model,
             "messages": [
-                {"role": "system", "content": f"{_SYSTEM} Local operating system: {platform.system()}."},
+                {"role": "system", "content": f"{instructions} Local operating system: {platform.system()}."},
                 {"role": "user", "content": json.dumps(context.payload())},
             ],
-            target.token_parameter: 600 if settings.provider == "openai-compatible" else 1200,
+            ("max_tokens" if settings.provider == "openrouter" else target.token_parameter):
+                1800 if patch_review else 600 if settings.provider == "openai-compatible" else 1200,
         }
         if settings.provider in API_PROVIDERS:
             payload["stream"] = True
             if target.reasoning_effort and settings.model == target.suggested_model:
                 payload["reasoning_effort"] = target.reasoning_effort
-        return exchange(target.endpoint, settings.timeout, token=key, payload=payload,
+        timeout = min(settings.timeout, 8.0) if settings.provider == "hosted" else settings.timeout
+        return exchange(target.endpoint, timeout, token=key, payload=payload,
                         transport=self.transport, on_stream=on_stream)
 
 

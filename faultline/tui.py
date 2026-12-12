@@ -17,8 +17,9 @@ from textual.worker import get_current_worker
 
 from . import __version__, storage
 from .config import API_PROVIDERS, ConfigError, Settings, configure_api, saved_api_key
-from .core import Failure, diagnosis_text, preview_text
+from .core import Failure, diagnosis_text, ground_failure, preview_text
 from .llm import analyze, valid_key
+from .memory import identify, private_text
 from .shell import external_launch
 from .tui_art import AMBER, owl, wordmark
 
@@ -28,6 +29,7 @@ _HELP = (
     ("Diagnose", "Paste an error to get a summary, probable cause, and suggested fix."),
     ("Use API", "Choose a Gemini, OpenAI, or Grok model. Review the request before sending terminal text."),
     ("faultline run -- COMMAND", "Run an executable and diagnose its captured output on failure."),
+    ("faultline run --verify -- COMMAND", "Review and verify supported fixes with separate approval for a retry."),
     ("faultline shell", "Open a Linux terminal session that captures failed commands’ output."),
     ("faultline history", "See saved diagnoses. Add --clear to delete them."),
     ("faultline --help", "See all commands and flags."),
@@ -427,7 +429,7 @@ class FaultlineApp(App[None]):
     def _prepare_diagnosis(
         self, failure: Failure, settings: Settings, key_env: str, secret: str, review: bool,
     ) -> None:
-        context = failure.prepared(key_env, secret=secret)
+        context, _ = ground_failure(failure, key_env, secret=secret)
         if not get_current_worker().is_cancelled:
             self.call_from_thread(self._review_diagnosis, context, settings, key_env, secret, review)
 
@@ -437,7 +439,7 @@ class FaultlineApp(App[None]):
         target = settings.target
         launch = partial(self._start_diagnosis, context, settings, key_env, secret)
         if review and target:
-            preview = preview_text(context, target.label, target.endpoint, settings.model)
+            preview = preview_text(context, target.label, target.endpoint, settings.effective_model)
 
             def on_review(approved: bool | None) -> None:
                 if approved:
@@ -457,6 +459,16 @@ class FaultlineApp(App[None]):
     @work(thread=True)
     def _run_analysis(self, context: Failure, settings: Settings, key_env: str, secret: str, use_model: bool) -> None:
         worker = get_current_worker()
+        memory = None
+        recalled = None
+        memory_warning = ""
+        if settings.history_limit:
+            try:
+                entry = identify(context)
+                recalled = storage.match(entry)
+                memory = entry
+            except (OSError, sqlite3.Error) as error:
+                memory_warning = storage.message(error)
 
         def stream_started() -> None:
             if not worker.is_cancelled:
@@ -466,10 +478,17 @@ class FaultlineApp(App[None]):
             context, settings, use_model=use_model, api_key=secret, on_stream=stream_started,
         )
         content = diagnosis_text(result, provider, key_env, secret=secret)
-        try:
-            storage.save(result, context.status, provider, settings.history_limit, key_env, secret=secret)
-        except (OSError, sqlite3.Error):
-            warning = (warning + " Could not save this diagnosis to history.").strip()
+        if recalled is not None:
+            previous = Text("Faultline · Memory\n", style="bold")
+            previous.append(private_text(recalled.recalled(), key_env, secret=secret) + "\n\n")
+            previous.append(content)
+            content = previous
+        if memory is not None:
+            try:
+                storage.save(result, context.status, provider, settings.history_limit, key_env, secret=secret, memory=memory)
+            except (OSError, sqlite3.Error) as error:
+                memory_warning = storage.message(error)
+        warning = " ".join(filter(None, (warning, memory_warning)))
         if not worker.is_cancelled:
             self.call_from_thread(self._show_result, content, warning)
 
