@@ -1,5 +1,6 @@
 import errno
 import os
+import re
 import select
 import shlex
 import shutil
@@ -32,6 +33,9 @@ def isolate(monkeypatch, tmp_path):
     monkeypatch.setenv("XDG_CONFIG_HOME", str(home / "config"))
     monkeypatch.setenv("XDG_STATE_HOME", str(home / "state"))
     monkeypatch.setenv("PATH", str(CLI.parent) + os.pathsep + os.environ["PATH"])
+    configuration = config_path()
+    configuration.parent.mkdir(parents=True)
+    configuration.write_text('provider = "local"\n', encoding="utf-8")
 
 
 def invoke(*args):
@@ -142,6 +146,50 @@ def read_until(fd, marker):
     return bytes(received)
 
 
+@linux_only
+def test_interactive_fix_then_retry(tmp_path):
+    if os.geteuid() == 0:
+        pytest.skip("automatic fixes run with ordinary user privileges")
+    venv = tmp_path / "verification venv"
+    subprocess.run([sys.executable, "-m", "venv", "--without-pip", venv], check=True, timeout=10)
+    python = venv / "bin" / "python"
+    site_packages = venv / "lib" / f"python{sys.version_info.major}.{sys.version_info.minor}" / "site-packages"
+    pip = site_packages / "pip"
+    pip.mkdir()
+    (pip / "__init__.py").touch()
+    (pip / "__main__.py").write_text(
+        "import os, sys\n"
+        "from pathlib import Path\n"
+        "assert os.environ['PIP_CONFIG_FILE'] == os.devnull\n"
+        "assert sys.argv[-1] == 'requests'\n"
+        "Path(__file__).parent.parent.joinpath('requests.py').write_text('ready = True\\n')\n"
+        "print('Test installer completed.')\n",
+        encoding="utf-8",
+    )
+    command = [
+        str(CLI), "run", "--local", "--verify", "--", str(python),
+        "-c", "import requests; print('Ready after retry:', requests.ready)",
+    ]
+    with terminal_session(command) as fd:
+        review = read_until(fd, b"Execute this fix? [y/N]")
+        assert b"ModuleNotFoundError" in review
+        assert not (site_packages / "requests.py").exists()
+        os.write(fd, b"y\n")
+        check = read_until(fd, b"Retry the original command to verify the fix? [y/N]")
+        assert b"Test installer completed" in check
+        assert b"interpreter can locate the module" in check
+        assert b"Ready after retry: True" not in check
+        os.write(fd, b"y\n")
+        final = read_until(fd, b"Successful.")
+        assert b"Ready after retry: True" in final
+    (site_packages / "requests.py").unlink()
+    repeated = subprocess.run(
+        [arg for arg in command if arg != "--verify"], capture_output=True, text=True, timeout=10,
+    )
+    assert repeated.returncode == 1
+    assert "A previous fix worked in this context" in repeated.stderr
+
+
 def shell_command(shell_name, rc):
     path = shutil.which(shell_name)
     if path is None:
@@ -208,6 +256,27 @@ def test_hook_is_inert_in_noninteractive_shell(shell_name):
     assert (result.returncode, result.stdout, result.stderr) == (1, b"", b"")
 
 
+@linux_only
+def test_fish_manual_shortcut_uses_last_status():
+    binary = shutil.which("fish")
+    if binary is None:
+        pytest.skip("fish is not on PATH")
+    installed = install("fish", executable=str(CLI))
+    (installed.parent.parent / "config.fish").write_text(
+        "function fish_prompt\n    printf 'READY> '\nend\n", encoding="utf-8",
+    )
+    # Sourcing explicitly also works with a relocatable Fish test binary that
+    # lacks the distribution's shared startup scripts.
+    startup = str(installed).replace("\\", "\\\\").replace("'", "\\'")
+    with terminal_session([binary, "-i", "-C", f"source '{startup}'"]) as fd:
+        read_until(fd, b"READY> ")
+        os.write(fd, b"sh -c 'exit 27'\n")
+        assert b"Ask Faultline" not in read_until(fd, b"exit 27'\r\n")
+        os.write(fd, b"wtf\n")
+        explained = read_until(fd, b"exited with status 27")
+        assert b"Ask Faultline" not in explained
+
+
 @pytest.mark.parametrize("shell_name", ["bash", "zsh"])
 @linux_only
 def test_faultline_shell_diagnoses_terminal_output(shell_name):
@@ -236,6 +305,113 @@ def test_faultline_shell_diagnoses_terminal_output(shell_name):
         fresh = read_until(fd, b"READY> ")
         assert b"The command exited with status 17." in fresh
         assert b"A required path could not be found." not in fresh
+
+
+@pytest.mark.parametrize("shell_name", ["bash", "zsh"])
+@linux_only
+def test_interactive_pipeline_stages_and_shared_output(shell_name, monkeypatch, tmp_path):
+    if shutil.which(shell_name) is None:
+        pytest.skip(f"{shell_name} is not on PATH")
+    (Path.home() / f".{shell_name}rc").write_text("PS1='READY> '\nunset HISTFILE\n")
+    marker = tmp_path / "invocations"
+    monkeypatch.setenv("FAULTLINE_TEST_MARKER", str(marker))
+
+    with terminal_session([str(CLI), "shell", "--shell", shell_name]) as fd:
+        read_until(fd, b"READY> ")
+
+        def issue(command):
+            os.write(fd, command.encode() + b"\n")
+
+        def diagnose(command, *, overall, statuses):
+            issue(command)
+            read_until(fd, b"Ask Faultline to explain? [Y/n]")
+            os.write(fd, b"\n")
+            result = read_until(fd, b"READY> ")
+            assert f"Pipeline exit status {overall}".encode() in result
+            for index, status in enumerate(statuses, 1):
+                assert f"Stage {index} — exit {status}".encode() in result
+            return result
+
+        issue("printf 'pipeline data\\n' | cat | sort")
+        success = read_until(fd, b"READY> ")
+        assert success.count(b"\r\npipeline data\r\n") == 1
+        assert b"Faultline" not in success
+
+        first = diagnose(
+            """sh -c 'echo stage-first-message >&2; printf x >> "$FAULTLINE_TEST_MARKER"; exit 7' | cat | cat""",
+            overall=0, statuses=[7, 0, 0],
+        )
+        assert b"Shared terminal output" in first and b"stage-first-message" in first
+        assert marker.read_text() == "x"
+
+        diagnose("printf 'input\\n' | sh -c 'cat >/dev/null; exit 9' | cat", overall=0, statuses=[0, 9, 0])
+        diagnose("printf 'input\\n' | cat | (cat >/dev/null; exit 11)", overall=11, statuses=[0, 0, 11])
+        diagnose("sh -c 'exit 5' | sh -c 'exit 8' | cat", overall=0, statuses=[5, 8, 0])
+
+        issue("printf 'hello\\n' | grep absent | cat")
+        assert b"Faultline" not in read_until(fd, b"READY> ")
+        empty = diagnose(
+            """printf 'hello\\n' | grep absent | sh -c 'if read line; then exit 0; fi; echo "input was empty" >&2; exit 12'""",
+            overall=12, statuses=[0, 1, 12],
+        )
+        assert b"no matches reported" in empty
+        assert b"reports empty input" in empty
+
+        issue("yes | head -n 1")
+        short_read = read_until(fd, b"READY> ")
+        assert b"\r\ny\r\n" in short_read and b"Faultline" not in short_read
+        issue("set -o pipefail")
+        read_until(fd, b"READY> ")
+        issue("yes | head -n 1")
+        read_until(fd, b"Ask Faultline to explain? [Y/n]")
+        os.write(fd, b"\n")
+        broken = read_until(fd, b"READY> ")
+        assert (broken_status := re.search(rb"Pipeline exit status (141|1)\b", broken))
+        assert f"Stage 1 — exit {broken_status[1].decode()}".encode() in broken
+        assert b"Stage 2 \xe2\x80\x94 exit 0" in broken
+        assert b"broken pipe" in broken and b"pipefail on" in broken
+
+        issue("sh -c 'exit 15' | cat; printf 'done\\n'")
+        chained = read_until(fd, b"READY> ")
+        assert b"\r\ndone\r\n" in chained and b"Faultline" not in chained
+        diagnose("printf begin; printf payload | sh -c 'cat >/dev/null; exit 14'",
+                 overall=14, statuses=[0, 14])
+        diagnose("sh -c 'exit 13' | cat && echo skipped", overall=13, statuses=[13, 0])
+        issue('printf "STATUS=%s\\n" "$?"')
+        assert b"\r\nSTATUS=13\r\n" in read_until(fd, b"READY> ")
+
+
+@pytest.mark.parametrize("shell_name", ["bash", "zsh"])
+@linux_only
+def test_pipeline_hooks_preserve_errexit_pipefail_and_err_trap(shell_name):
+    rc = Path.home() / f".{shell_name}rc"
+    command = shell_command(shell_name, rc)
+    rc.write_text("PS1='READY> '\nunset HISTFILE\n")
+    install(shell_name)
+    with terminal_session(command) as fd:
+        read_until(fd, b"READY> ")
+        os.write(fd, b"""trap 'printf "USER_ERR=%s\\n" "$?"' ERR\n""")
+        read_until(fd, b"READY> ")
+        os.write(fd, b"true | sh -c 'exit 17'\n")
+        before = read_until(fd, b"Ask Faultline to explain? [Y/n]")
+        os.write(fd, b"\n")
+        after = read_until(fd, b"READY> ")
+        assert (before + after).count(b"\r\nUSER_ERR=17\r\n") == 1
+
+        os.write(fd, b"set -eu\n")
+        read_until(fd, b"READY> ")
+        os.write(fd, b"sh -c 'exit 19' | cat\n")
+        read_until(fd, b"Ask Faultline to explain? [Y/n]")
+        os.write(fd, b"\n")
+        diagnosis = read_until(fd, b"READY> ")
+        assert b"Stage 1 " in diagnosis and b"pipefail off" in diagnosis
+        assert b"USER_ERR=" not in diagnosis
+        os.write(fd, b"""trap 'printf "USER_EXIT=%s\\n" "$?"' EXIT; set -o pipefail\n""")
+        read_until(fd, b"READY> ")
+        os.write(fd, b"sh -c 'exit 23' | cat\n")
+        exited = read_until(fd, b"\r\nUSER_EXIT=23\r\n")
+        assert exited.count(b"\r\nUSER_ERR=23\r\n") == 1
+        assert b"Ask Faultline" not in exited
 
 
 @pytest.mark.parametrize("login", [False, True])
