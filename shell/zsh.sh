@@ -11,15 +11,34 @@ _faultline_zsh_preexec() {
 }
 
 _faultline_zsh_precmd() {
-    local rc=$? cmd=$_faultline_command
+    local rc=$? cmd=$_faultline_command stages="${(j:,:)pipestatus[@]}"
     local own_command='*[[:space:];|&(/]faultline[[:space:];|&)]*'
+    local -a flags=(--pipeline-shell zsh)
     _faultline_command=''
-    if [[ $rc != 0 && $rc != 130 && -n $cmd && " $cmd " != ${~own_command} ]] &&
+    if [[ $rc != 130 && ( $rc != 0 || ( $stages == *,* && $stages == *[1-9]* ) ) &&
+          -n $cmd && " $cmd " != ${~own_command} ]] &&
        whence -p "$_faultline_executable" >/dev/null 2>&1; then
-        command "$_faultline_executable" _hook "$rc" <<< "$cmd" || :
+        [[ -o pipefail ]] && flags+=(--pipefail)
+        if [[ $stages == *,* && ${#stages} -le 256 ]]; then
+            flags+=(--stages "$stages")
+        fi
+        typeset -g _faultline_last_command=$cmd _faultline_last_status=$rc
+        typeset -ga _faultline_last_flags
+        _faultline_last_flags=("${flags[@]}")
+        command "$_faultline_executable" _hook "$rc" "${flags[@]}" <<< "$cmd" || :
     fi
     return 0
 }
+
+_faultline_recent() {
+    if [[ -n ${_faultline_last_status-} ]]; then
+        command "$_faultline_executable" _hook "$_faultline_last_status" "${_faultline_last_flags[@]}" --manual <<< "$_faultline_last_command"
+    else
+        printf '%s\n' 'Faultline has no recent failed command in this session.'
+    fi
+}
+whence fl >/dev/null 2>&1 || eval 'fl() { _faultline_recent; }'
+whence wtf >/dev/null 2>&1 || eval 'wtf() { _faultline_recent; }'
 
 preexec_functions=(_faultline_zsh_preexec "${preexec_functions[@]}")
 precmd_functions=(_faultline_zsh_precmd "${precmd_functions[@]}")

@@ -6,55 +6,108 @@ import signal
 import sys
 import time
 from contextlib import contextmanager
+from dataclasses import dataclass
 from importlib.resources import files
 from pathlib import Path
-from subprocess import PIPE, Popen, TimeoutExpired, list2cmdline
+from subprocess import DEVNULL, PIPE, Popen, TimeoutExpired, list2cmdline, run
+from threading import Thread
 from typing import BinaryIO, Literal
 
 from .config import ConfigError, config_path, write_private
 from .core import CAPTURE_LIMIT
 
-Shell = Literal["bash", "zsh"]
+Shell = Literal["bash", "zsh", "fish", "powershell"]
 _START = b"# >>> Faultline >>>"
 _END = b"# <<< Faultline <<<"
 _CAPTURE = b"# >>> Faultline automatic capture >>>", b"# <<< Faultline automatic capture <<<"
 _LOGIN = b"# >>> Faultline login hook >>>", b"# <<< Faultline login hook <<<"
 _SI_KERNEL = 128
+_LAUNCHERS = {"faultline", "node", "py", "python", "python3", "pythonw"}
+
+
+def _parent_command() -> str:
+    if os.name == "nt":
+        from subprocess import CREATE_NO_WINDOW
+
+        tasklist = Path(os.environ.get("SystemRoot", r"C:\Windows")) / "System32" / "tasklist.exe"
+        try:
+            result = run(
+                [str(tasklist), "/FI", f"PID eq {os.getppid()}", "/FO", "CSV", "/NH"],
+                stdout=PIPE, stderr=DEVNULL, timeout=1, text=True, errors="replace", creationflags=CREATE_NO_WINDOW,
+            )
+            if result.stdout.startswith('"'):
+                name = result.stdout.split('"', 2)[1].lower().removesuffix(".exe")
+                if name not in _LAUNCHERS and not name.startswith("python3."):
+                    return name
+                # Package launchers can add Python, Node, or Faultline
+                # bootloader processes before the interactive shell.
+                ancestry = (
+                    f"$p={os.getppid()}; for ($i=0; $i -lt 8 -and $p; $i++) {{ "
+                    "$process=Get-CimInstance Win32_Process -Filter ('ProcessId=' + $p); "
+                    "if ($process.Name -in @('pwsh.exe','powershell.exe')) { $process.Name; break }; "
+                    "$p=$process.ParentProcessId }"
+                )
+                windows_ps = tasklist.parent / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+                result = run(
+                    [str(windows_ps), "-NoProfile", "-NonInteractive", "-Command", ancestry],
+                    stdout=PIPE, stderr=DEVNULL, timeout=3, text=True, errors="replace", creationflags=CREATE_NO_WINDOW,
+                )
+                return result.stdout.strip().lower().removesuffix(".exe")
+        except (OSError, TimeoutExpired):
+            pass
+        return ""
+    try:
+        pid = os.getppid()
+        for _ in range(8):
+            process = Path(f"/proc/{pid}")
+            name = (process / "comm").read_text().strip()
+            if name not in _LAUNCHERS and not name.startswith("python3."):
+                return name
+            status = (process / "status").read_text().splitlines()
+            parent = next((line for line in status if line.startswith("PPid:")), "")
+            if not parent:
+                break
+            pid = int(parent.split()[1])
+    except OSError:
+        pass
+    return ""
 
 
 def active_shell() -> Shell:
-    try:
-        parent = Path(f"/proc/{os.getppid()}/comm").read_text().strip()
-    except OSError:
-        parent = ""
-    name = parent if parent in {"bash", "zsh"} else Path(os.environ.get("SHELL", "")).name
-    if name == "bash":
-        return "bash"
-    if name == "zsh":
-        return "zsh"
-    raise ConfigError("could not detect Bash or Zsh. Pass --shell bash or --shell zsh.")
+    parent = _parent_command()
+    names = {"bash", "zsh", "fish", "pwsh", "powershell"}
+    name = parent if parent in names else Path(os.environ.get("SHELL", "")).name
+    if name in names:
+        return select_shell(name)
+    raise ConfigError("could not detect the shell. Pass --shell bash, zsh, fish, or powershell.")
 
 
 def select_shell(name: str | None) -> Shell:
     if name is None:
         return active_shell()
-    if name == "bash" or name == "zsh":
+    if name == "pwsh":
+        return "powershell"
+    if name in {"bash", "zsh", "fish", "powershell"}:
         return name
-    raise ConfigError("--shell must be bash or zsh")
+    raise ConfigError("--shell must be bash, zsh, fish, or powershell")
+
+
+def _hook_name(shell: Shell) -> str:
+    return {"fish": "fish.fish", "powershell": "powershell.ps1"}.get(shell, f"{shell}.sh")
 
 
 def hook_code(shell: Shell) -> str:
-    resource = files("faultline").joinpath("shell", f"{shell}.sh")
+    resource = files("faultline").joinpath("shell", _hook_name(shell))
     if not resource.is_file():
-        resource = Path(__file__).resolve().parents[1] / "shell" / f"{shell}.sh"
+        resource = Path(__file__).resolve().parents[1] / "shell" / _hook_name(shell)
     return resource.read_text(encoding="utf-8")
 
 
 def launcher_path() -> str:
     entrypoint = Path(sys.argv[0])
-    if entrypoint.name == "faultline":
+    if entrypoint.name.lower() in {"faultline", "faultline.exe"}:
         return str(entrypoint.absolute())
-    installed = Path(sys.executable).with_name("faultline")
+    installed = Path(sys.executable).with_name("faultline.exe" if os.name == "nt" else "faultline")
     if installed.is_file():
         return str(installed.absolute())
     if found := shutil.which("faultline"):
@@ -68,17 +121,62 @@ def install(
     if capture is not None and (shell != "bash" or rc is not None):
         raise ConfigError("automatic capture uses Bash's standard startup files")
     if rc is None:
-        rc = (Path.home() / ".bashrc" if shell == "bash"
-              else Path(os.environ.get("ZDOTDIR") or Path.home()) / ".zshrc")
+        if shell == "fish":
+            rc = (Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+                  / "fish" / "conf.d" / "faultline.fish")
+        elif shell == "powershell":
+            name = "powershell.exe" if _parent_command() == "powershell" else "pwsh"
+            executable_shell = shutil.which(name) or shutil.which("powershell.exe")
+            if not executable_shell:
+                raise ConfigError("PowerShell is required to locate its profile. Pass --rc to choose the profile.")
+            with external_launch() as env:
+                try:
+                    result = run(
+                        [executable_shell, "-NoProfile", "-NonInteractive", "-Command",
+                         "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); $PROFILE.CurrentUserAllHosts"],
+                        env=env, capture_output=True, encoding="utf-8", errors="replace", timeout=5,
+                    )
+                except TimeoutExpired:
+                    raise ConfigError("PowerShell did not return its profile path. Pass --rc to choose the profile.") from None
+            profile = Path(result.stdout.strip())
+            if result.returncode or not profile.is_absolute():
+                raise ConfigError("PowerShell did not return its profile path. Pass --rc to choose the profile.")
+            rc = profile
+        else:
+            rc = (Path.home() / ".bashrc" if shell == "bash"
+                  else Path(os.environ.get("ZDOTDIR") or Path.home()) / ".zshrc")
     rc = rc.expanduser().resolve()
-    script = (config_path().parent / f"{shell}.sh").absolute()
+    script = (config_path().parent / _hook_name(shell)).absolute()
     if rc == script.resolve():
         raise ConfigError("choose a startup file distinct from Faultline’s installed shell hook")
     script_arg = shlex.quote(str(script))
     launch_arg = shlex.quote(executable)
     source = f"[[ ! -r {script_arg} ]] || source {script_arg} {launch_arg}"
+    if shell == "fish":
+        def quote_fish(value: str) -> str:
+            return "'" + value.replace("\\", "\\\\").replace("'", "\\'") + "'"
+
+        source = f"test -r {quote_fish(str(script))}; and source {quote_fish(str(script))} {quote_fish(executable)}"
+    elif shell == "powershell":
+        def quote_ps(value: str) -> str:
+            return "'" + value.replace("'", "''") + "'"
+
+        source = f"if (Test-Path -LiteralPath {quote_ps(str(script))}) {{ . {quote_ps(str(script))} {quote_ps(executable)} }}"
     original = _read_startup(rc)
-    updated = _edit_block(original, (_START, _END), source)
+    if shell == "powershell":
+        if original.startswith((b"\xff\xfe", b"\xfe\xff")):
+            encoding = "utf-16"
+        elif original.startswith(b"\xef\xbb\xbf") or not original:
+            encoding = "utf-8-sig"
+        else:
+            encoding = "utf-8"
+        try:
+            decoded = original.decode(encoding).encode("utf-8")
+        except UnicodeError:
+            raise ConfigError("the PowerShell profile encoding is unsupported") from None
+        updated = _edit_block(decoded, (_START, _END), source).decode("utf-8").encode(encoding)
+    else:
+        updated = _edit_block(original, (_START, _END), source)
     if capture is not None:
         launch = _capture_startup(launch_arg, login=False) if capture else ""
         updated = _edit_block(updated, _CAPTURE, launch, prepend=True)
@@ -96,9 +194,10 @@ def install(
             updated = _edit_block(original, _CAPTURE, launch, prepend=True)
             login_hook = 'if [ -n "${BASH_VERSION-}" ]; then\n    ' + source + '\nfi'
             edits.append((profile, original, _edit_block(updated, _LOGIN, login_hook if capture else "")))
-    write_private(script, hook_code(shell))
+    write_private(script, ("\ufeff" if shell == "powershell" else "") + hook_code(shell))
     for path, original, updated in edits:
         if updated != original:
+            path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(updated)
     return rc
 
@@ -197,10 +296,10 @@ def external_launch():
         yield env
 
 
-def _spawn(argv: list[str], capture: bool) -> Popen[bytes]:
+def _spawn(argv: list[str], capture: bool, executable: str | None = None) -> Popen[bytes]:
     output = PIPE if capture else None
     with external_launch() as env:
-        return Popen(argv, stdout=output, stderr=output, env=env)
+        return Popen(argv, executable=executable, stdout=output, stderr=output, env=env)
 
 
 def _write_output(fd: int, data: bytes) -> bool:
@@ -213,9 +312,11 @@ def _write_output(fd: int, data: bytes) -> bool:
         return False
 
 
-def execute(argv: list[str], *, capture: bool) -> tuple[int, str | None, str | None]:
+def execute(
+    argv: list[str], *, capture: bool, executable: str | None = None,
+) -> tuple[int, str | None, str | None]:
     if os.name == "nt":
-        return _execute_windows(argv, capture)
+        return _execute_windows(argv, capture, executable)
     signals = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT)
     tty_signals = (signal.SIGINT, signal.SIGQUIT)
     child: Popen[bytes] | None = None
@@ -232,7 +333,7 @@ def execute(argv: list[str], *, capture: bool) -> tuple[int, str | None, str | N
     try:
         for number in signals:
             previous[number] = signal.signal(number, forward)
-        with _spawn(argv, capture) as child:
+        with _spawn(argv, capture, executable) as child:
             mask = signal.pthread_sigmask(signal.SIG_BLOCK, signals)
             for number in pending:
                 child.send_signal(number)
@@ -277,11 +378,13 @@ def execute(argv: list[str], *, capture: bool) -> tuple[int, str | None, str | N
             signal.signal(number, handler)
 
 
-def _execute_windows(argv: list[str], capture: bool) -> tuple[int, str | None, str | None]:
+def _execute_windows(
+    argv: list[str], capture: bool, executable: str | None,
+) -> tuple[int, str | None, str | None]:
     from _winapi import PeekNamedPipe
     from msvcrt import get_osfhandle, setmode
 
-    with _spawn(argv, capture) as child:
+    with _spawn(argv, capture, executable) as child:
         modes = {}
         try:
             if child.stdout is None or child.stderr is None:
@@ -328,3 +431,93 @@ def _execute_windows(argv: list[str], capture: bool) -> tuple[int, str | None, s
         finally:
             for fd, mode in modes.items():
                 setmode(fd, mode)
+
+
+@dataclass(frozen=True)
+class CapturedRun:
+    status: int | None
+    stdout: str = ""
+    stderr: str = ""
+    outcome: Literal["finished", "timed_out", "cancelled", "launch_failed"] = "finished"
+    output_limited: bool = False
+
+
+def _stop_process(child: Popen[bytes]) -> None:
+    try:
+        if os.name == "nt":
+            from subprocess import CREATE_NO_WINDOW
+
+            system = Path(os.environ.get("SystemRoot", r"C:\Windows"))
+            if child.poll() is None:
+                run(
+                    [str(system / "System32" / "taskkill.exe"), "/PID", str(child.pid), "/T", "/F"],
+                    stdin=DEVNULL, stdout=DEVNULL, stderr=DEVNULL, timeout=2, creationflags=CREATE_NO_WINDOW,
+                )
+        else:
+            os.killpg(child.pid, signal.SIGKILL)
+    except (OSError, TimeoutExpired):
+        pass
+    try:
+        if child.poll() is None:
+            child.kill()
+        child.wait(timeout=2)
+    except (OSError, TimeoutExpired):
+        pass
+
+
+def execute_quietly(
+    argv: tuple[str, ...], *, cwd: Path, env: dict[str, str], timeout: float,
+    executable: str | None = None,
+) -> CapturedRun:
+    """Run an approved, noninteractive step with bounded output and no live echo."""
+    if os.name == "nt":
+        from subprocess import CREATE_NEW_PROCESS_GROUP
+    else:
+        CREATE_NEW_PROCESS_GROUP = 0
+    try:
+        with external_launch() as launch_env:
+            child_env = env.copy()
+            if launch_env is not None:
+                # A frozen Linux build's library path is specific to Faultline.
+                previous = child_env.get("LD_LIBRARY_PATH_ORIG")
+                if previous is None:
+                    child_env.pop("LD_LIBRARY_PATH", None)
+                else:
+                    child_env["LD_LIBRARY_PATH"] = previous
+            child = Popen(
+                argv, executable=executable, cwd=cwd, env=child_env,
+                stdin=DEVNULL, stdout=PIPE, stderr=PIPE,
+                start_new_session=os.name != "nt", creationflags=CREATE_NEW_PROCESS_GROUP,
+            )
+    except OSError as error:
+        return CapturedRun(None, stderr=str(error), outcome="launch_failed")
+
+    def drain(stream: BinaryIO, tail: Tail) -> None:
+        with stream:
+            try:
+                while chunk := stream.read1(CAPTURE_LIMIT):
+                    tail.append(chunk)
+            except OSError:
+                pass
+
+    stdout, stderr = Tail(), Tail()
+    readers = [Thread(target=drain, args=(stream, tail), daemon=True)
+               for stream, tail in ((child.stdout, stdout), (child.stderr, stderr)) if stream is not None]
+    outcome: Literal["finished", "timed_out", "cancelled"] = "finished"
+    try:
+        for reader in readers:
+            reader.start()
+        child.wait(timeout=timeout)
+        if child.returncode in {-signal.SIGINT, 130, 0xC000013A, -1073741510}:
+            outcome = "cancelled"
+    except TimeoutExpired:
+        outcome = "timed_out"
+        _stop_process(child)
+    except KeyboardInterrupt:
+        outcome = "cancelled"
+        _stop_process(child)
+    for reader in readers:
+        if reader.ident is not None:
+            reader.join(timeout=0.2)
+    limited = stdout.truncated or stderr.truncated or any(reader.is_alive() for reader in readers)
+    return CapturedRun(child.returncode, stdout.text(), stderr.text(), outcome, limited)
