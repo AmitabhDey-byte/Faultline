@@ -16,7 +16,11 @@ from textual.widgets import Button, ContentSwitcher, Footer, Input, Label, Stati
 from textual.worker import get_current_worker
 
 from . import __version__, storage
-from .config import API_PROVIDERS, ConfigError, Settings, configure_api, saved_api_key
+from .backends.ollama import installed_model
+from .config import (
+    API_PROVIDERS, ConfigError, Settings, as_toml, config_path, configure_api, saved_api_key,
+    validate, write_private,
+)
 from .core import Failure, diagnosis_text, ground_failure, preview_text
 from .llm import analyze, valid_key
 from .memory import identify, private_text
@@ -25,9 +29,17 @@ from .tui_art import AMBER, owl, wordmark
 
 COFFEE_URL = "https://buymeacoffee.com/amitabh_dey"
 
+_PROVIDERS = {
+    **{name: target.label for name, target in API_PROVIDERS.items()},
+    "offline": "Ollama",
+    "hosted": "Faultline Hosted",
+    "local": "Local rules",
+    "openai-compatible": "Custom endpoint",
+}
+
 _HELP = (
     ("Diagnose", "Paste an error to get a summary, probable cause, and suggested fix."),
-    ("Use API", "Choose a Gemini, OpenAI, or Grok model. Review the request before sending terminal text."),
+    ("Providers", "Choose Ollama, local rules, Faultline Hosted, Gemini, OpenAI, Grok, OpenRouter, or a custom endpoint."),
     ("faultline run -- COMMAND", "Run an executable and diagnose its captured output on failure."),
     ("faultline run --verify -- COMMAND", "Review and verify supported fixes with separate approval for a retry."),
     ("faultline shell", "Open a Linux terminal session that captures failed commands’ output."),
@@ -67,7 +79,7 @@ class FaultlineApp(App[None]):
     BINDINGS = [
         Binding("f1", "view('help')", "Help", key_display="F1", priority=True),
         Binding("f2", "view('diagnose')", "Diagnose", key_display="F2", priority=True),
-        Binding("f3", "view('api')", "Use API", key_display="F3", priority=True),
+        Binding("f3", "view('api')", "Providers", key_display="F3", priority=True),
         Binding("f4", "view('support')", "Support", key_display="F4", priority=True),
         Binding("ctrl+g", "focus_menu", "Menu", key_display="Ctrl+G", priority=True),
         Binding("ctrl+q", "quit", "Quit", key_display="Ctrl+Q", priority=True),
@@ -112,7 +124,8 @@ class FaultlineApp(App[None]):
     Screen.expanded #nav { margin-top: 1; }
     Screen.compact #nav { grid-size: 2; height: 6; }
     Screen.compact #layout { padding: 0 1; }
-    Screen.short #nav { margin: 0 0 1 0; }
+    Screen.short #nav { grid-rows: 1; height: 1; }
+    Screen.short.compact #nav { height: 2; }
     Screen.short #layout { padding-top: 0; }
     Button {
         background: $card; color: $ink; border: tall $outline; min-width: 0;
@@ -122,12 +135,18 @@ class FaultlineApp(App[None]):
     #nav Button.selected, #provider Button.selected {
         background: $amber-surface; color: $amber; border: tall $amber-surface;
     }
-    #provider { layout: grid; grid-size: 3; grid-columns: 1fr; grid-gutter: 0 1; height: 3; }
-    #provider Button { width: 100%; }
-    Screen.narrow #provider Button { padding: 0; }
+    #provider { layout: grid; grid-size: 4; grid-columns: 1fr; grid-rows: 3; grid-gutter: 0 1; height: 6; }
+    Screen.compact #provider { grid-size: 2; height: 12; }
+    Screen.short #provider { grid-rows: 1; height: 2; }
+    Screen.short.compact #provider { height: 4; }
+    #provider Button { width: 100%; padding: 0; }
+    Screen.short #provider Button, Screen.short #nav Button { height: 1; border: none; }
     Button.-primary { background: $amber; color: $canvas; border: tall $amber; }
     Button:hover { tint: white 9%; }
     Button:focus, #nav Button.selected:focus, #provider Button.selected:focus { border: tall $teal; }
+    Screen.short #nav Button:focus, Screen.short #provider Button:focus {
+        border: none; color: $teal; text-style: bold underline;
+    }
     Button.-active { tint: white 28%; }
     #views { height: 1fr; background: $card; border: round $outline; }
     .page { padding: 0 1 0 1; }
@@ -145,7 +164,7 @@ class FaultlineApp(App[None]):
     #api .actions { margin-top: 0; }
     Screen.narrow #diagnose .actions { layout: vertical; height: auto; }
     #editor { height: 5; }
-    Screen.expanded #editor { height: 9; }
+    Screen.expanded #editor { height: 34vh; max-height: 17; }
     Screen.compact #editor, Screen.short #editor { height: 4; }
     Screen.short .actions { margin-top: 0; }
     TextArea, Input {
@@ -164,6 +183,9 @@ class FaultlineApp(App[None]):
     #compact-views { width: auto; padding-left: 1; }
     Screen.compact Footer { display: none; }
     Screen.compact #compact-keys { display: block; }
+    #size-note { display: none; height: auto; }
+    Screen.tiny #layout, Screen.tiny Footer, Screen.tiny #compact-keys { display: none; }
+    Screen.tiny #size-note { display: block; }
     RequestReview { align: center middle; background: $canvas 80%; }
     #review {
         background: $card; width: 90%; max-width: 78; height: 80%;
@@ -176,7 +198,7 @@ class FaultlineApp(App[None]):
         super().__init__()
         self.settings = settings
         self.session_key = ""
-        self.draft_provider = settings.provider if settings.provider in API_PROVIDERS else None
+        self.draft_provider = settings.provider if settings.provider != "local" else None
         self.busy = False
 
     def compose(self) -> ComposeResult:
@@ -191,7 +213,7 @@ class FaultlineApp(App[None]):
                     yield Static(f"v{__version__}", id="version")
             with Vertical(id="nav"):
                 yield Button("Diagnose", id="nav-diagnose", classes="selected")
-                yield Button("Use API", id="nav-api")
+                yield Button("Providers", id="nav-api")
                 yield Button("Help", id="nav-help")
                 yield Button("Buy Me a Coffee", id="nav-support")
             with ContentSwitcher(initial="diagnose", id="views"):
@@ -204,22 +226,28 @@ class FaultlineApp(App[None]):
                     yield Static(id="progress", markup=False)
                     yield Static(id="result")
                 with VerticalScroll(id="api", classes="page"):
-                    yield Label("Model provider", classes="section-title")
+                    yield Label("Diagnosis providers", classes="section-title")
+                    yield Static(id="active-provider", classes="hint", markup=False)
                     with Horizontal(id="provider"):
-                        for name, target in API_PROVIDERS.items():
-                            yield Button(target.label, id=f"provider-{name}",
+                        for name, label in _PROVIDERS.items():
+                            yield Button(label, id=f"provider-{name}",
                                          classes="selected" if name == self.draft_provider else "")
+                    yield Static(id="provider-hint", classes="hint", markup=False)
+                    yield Label("Chat Completions URL", id="endpoint-label")
+                    yield Input(self._draft_endpoint(), id="endpoint")
                     yield Label("Model ID", id="model-label")
                     yield Input(self._draft_model(),
-                                placeholder="A model enabled on your account", id="model",
-                                disabled=self.draft_provider is None)
+                                placeholder="Enter a model ID", id="model")
+                    yield Button("Detect Ollama model", id="detect-ollama")
                     yield Label("API key", id="key-label")
-                    yield Input(password=True, id="api-key", disabled=self.draft_provider is None)
+                    yield Input(password=True, id="api-key")
                     key_hint = ("Saved in a private file for your Linux user."
                                 if sys.platform.startswith("linux") else "A key entered here stays in this session.")
-                    yield Static(key_hint, classes="hint")
+                    yield Static(key_hint, id="key-hint", classes="hint")
+                    yield Label("API key environment variable (optional)", id="key-env-label")
+                    yield Input(self.settings.api_key_env, placeholder="MY_PROVIDER_API_KEY", id="key-env")
                     with Horizontal(classes="actions"):
-                        yield Button("Save API settings", id="save-api", variant="primary",
+                        yield Button("Save provider", id="save-api", variant="primary",
                                      disabled=self.draft_provider is None)
                     yield Static(id="api-message", markup=False)
                 with VerticalScroll(id="help", classes="page"):
@@ -244,6 +272,7 @@ class FaultlineApp(App[None]):
                         yield Button("Open in browser", id="open-coffee", variant="primary")
                     yield Static(id="support-message", markup=False)
         yield Footer()
+        yield Static("Resize the terminal to at least 30 columns and 10 rows.", id="size-note")
         with Horizontal(id="compact-keys"):
             yield Button("Ctrl+G Menu", id="compact-menu")
             yield Button("Ctrl+Q Quit", id="compact-quit")
@@ -252,6 +281,7 @@ class FaultlineApp(App[None]):
     def on_mount(self) -> None:
         self.query_one("#result").display = False
         self._update_provider()
+        self._update_draft()
         self.query_one("#editor", TextArea).focus()
 
     def on_resize(self, event: Resize) -> None:
@@ -262,6 +292,7 @@ class FaultlineApp(App[None]):
         screen.set_class(width < 76 or height < 23, "small-brand")
         screen.set_class(width >= 98 and height >= 28, "expanded")
         screen.set_class(height < 20, "short")
+        screen.set_class(width < 30 or height < 10, "tiny")
         screen.query_one("#nav-support", Button).label = "Support" if width < 42 or 76 <= width < 88 else "Buy Me a Coffee"
         screen.query_one("#compact-views", Static).display = width >= 42
 
@@ -280,7 +311,7 @@ class FaultlineApp(App[None]):
         if focused is None or focused.parent is None:
             return
         buttons = list(focused.parent.query(Button))
-        columns = 2 if focused.parent.id == "nav" and self.screen.has_class("compact") else len(buttons)
+        columns = 2 if self.screen.has_class("compact") else 4
         index = buttons.index(focused) + horizontal + vertical * columns
         self.screen.set_focus(buttons[index % len(buttons)])
 
@@ -303,36 +334,61 @@ class FaultlineApp(App[None]):
 
     def _choose_provider(self, provider: str) -> None:
         model = self.query_one("#model", Input)
-        key = self.query_one("#api-key", Input)
         if provider != self.draft_provider:
             self.draft_provider = provider
             model.value = self._draft_model()
-            key.value = ""
+            self.query_one("#endpoint", Input).value = self._draft_endpoint()
+            self.query_one("#api-key", Input).value = ""
+            self.query_one("#key-env", Input).value = self.settings.api_key_env
             self._message("#api-message", "")
         for button in self.query("#provider Button"):
             button.set_class(button.id == f"provider-{provider}", "selected")
-        model.disabled = key.disabled = False
-        self.query_one("#save-api", Button).disabled = False
-        self._key_hint()
-        model.focus()
+        self._update_draft()
+        if provider in API_PROVIDERS:
+            model.focus()
+        elif provider in {"offline", "openai-compatible"}:
+            self.query_one("#endpoint", Input).focus()
 
     def _draft_model(self) -> str:
-        if self.draft_provider is None:
-            return ""
         if self.settings.provider == self.draft_provider:
             return self.settings.model
-        return API_PROVIDERS[self.draft_provider].suggested_model
+        target = API_PROVIDERS.get(self.draft_provider)
+        return target.suggested_model if target else ""
 
-    def _key_hint(self) -> None:
-        target = API_PROVIDERS[self.draft_provider] if self.draft_provider else None
-        self.query_one("#api-key", Input).placeholder = (
-            f"Paste a key or set {target.key_env}" if target else "Choose a provider above"
-        )
+    def _draft_endpoint(self) -> str:
+        return self.settings.offline_endpoint if self.draft_provider == "offline" else self.settings.endpoint
+
+    def _update_draft(self) -> None:
+        provider = self.draft_provider
+        target = API_PROVIDERS.get(provider)
+        model = bool(target or provider in {"offline", "openai-compatible"})
+        endpoint = provider in {"offline", "openai-compatible"}
+        for selector, enabled in (
+            ("#model-label, #model", model),
+            ("#endpoint-label, #endpoint", endpoint),
+            ("#detect-ollama", provider == "offline"),
+            ("#key-label, #api-key, #key-hint", bool(target)),
+            ("#key-env-label, #key-env", provider == "openai-compatible"),
+        ):
+            for widget in self.query(selector):
+                widget.display = enabled
+                if isinstance(widget, Input):
+                    widget.disabled = not enabled
+        if target:
+            self.query_one("#api-key", Input).placeholder = f"Paste a key or set {target.key_env}"
+        self.query_one("#save-api", Button).disabled = provider is None
+        self.query_one("#provider-hint", Static).update({
+            None: "Choose a provider to see its settings.",
+            "offline": "Use a model served on this machine. In WSL, the service must be reachable from this Linux session.",
+            "hosted": "Use the hosted service without an API key. Review each request before sending it.",
+            "local": "Explain errors with the built-in offline rules.",
+            "openai-compatible": "Use a full Chat Completions URL and a model ID.",
+        }.get(provider, "Set a model and an API key for this provider."))
 
     def _update_provider(self) -> None:
         target = self.settings.target
         self.query_one("#review-api", Button).display = bool(target and target.remote)
-        self._key_hint()
+        self.query_one("#active-provider", Static).update(f"Active provider: {_PROVIDERS[self.settings.provider]}")
 
     def _message(self, selector: str, message: str, *, error: bool = False) -> None:
         widget = self.query_one(selector, Static)
@@ -352,7 +408,9 @@ class FaultlineApp(App[None]):
         elif button == "compact-quit":
             self.exit()
         elif button == "save-api":
-            self._save_api()
+            self._save_provider()
+        elif button == "detect-ollama":
+            self._detect_ollama()
         elif button in {"analyze", "review-api"}:
             self._diagnose(use_api=button == "review-api")
         elif button == "open-coffee":
@@ -367,32 +425,82 @@ class FaultlineApp(App[None]):
                 opened = False
             self._message("#support-message", "Opening in your browser." if opened else "Copy the link into your browser.")
 
-    def _save_api(self) -> None:
-        if self.draft_provider is None:
+    def _save_provider(self) -> None:
+        provider = self.draft_provider
+        if provider is None:
             return
-        model = self.query_one("#model", Input).value.strip()
+        model_field = self.query_one("#model", Input)
+        model = model_field.value.strip()
+        if provider not in API_PROVIDERS:
+            self._save_other_provider(provider, model)
+            return
         field = self.query_one("#api-key", Input)
         entered = field.value.strip()
-        session_key = entered or (self.session_key if self.settings.provider == self.draft_provider else "")
-        target = API_PROVIDERS[self.draft_provider]
-        key = session_key or saved_api_key(self.draft_provider) or os.environ.get(target.key_env, "")
+        session_key = entered or (self.session_key if self.settings.provider == provider else "")
+        target = API_PROVIDERS[provider]
+        key = session_key or saved_api_key(provider) or os.environ.get(target.key_env, "")
         if not valid_key(key):
             self._message("#api-message", f"Enter an API key or set {target.key_env}.", error=True)
             field.focus()
             return
         if not model or key in model:
             self._message("#api-message", "Enter your provider's model ID in the Model ID field.", error=True)
-            self.query_one("#model", Input).focus()
+            model_field.focus()
             return
         try:
-            self.settings = configure_api(self.settings, self.draft_provider, model, key=entered)
+            self.settings = configure_api(self.settings, provider, model, key=entered)
         except (ConfigError, OSError) as error:
             self._message("#api-message", str(error), error=True)
             return
         self.session_key = session_key
         field.value = ""
         self._update_provider()
-        self._message("#api-message", "Saved. Open Diagnose to review an API request.")
+        self._message("#api-message", f"Saved {_PROVIDERS[provider]}.")
+
+    def _save_other_provider(self, provider: str, model: str) -> None:
+        endpoint = self.query_one("#endpoint", Input).value.strip()
+        updates = {"provider": provider, "auto_cloud": False}
+        if provider == "offline":
+            updates.update(model=model, offline_endpoint=endpoint)
+        elif provider == "openai-compatible":
+            updates.update(model=model, endpoint=endpoint, api_key_env=self.query_one("#key-env", Input).value.strip())
+        try:
+            updated = validate({**self.settings.model_dump(), **updates})
+            write_private(config_path(), as_toml(updated))
+        except (ConfigError, OSError) as error:
+            self._message("#api-message", str(error), error=True)
+            return
+        self.settings = updated
+        self.session_key = ""
+        self._update_provider()
+        self._message("#api-message", f"Saved {_PROVIDERS[provider]}.")
+
+    def _detect_ollama(self) -> None:
+        endpoint = self.query_one("#endpoint", Input).value.strip()
+        try:
+            validate({"offline_endpoint": endpoint})
+        except ConfigError as error:
+            self._message("#api-message", str(error), error=True)
+            return
+        self._message("#api-message", "Looking for an installed Ollama model…")
+        self._find_ollama_model(endpoint)
+
+    @work(thread=True, exclusive=True, group="ollama-discovery")
+    def _find_ollama_model(self, endpoint: str) -> None:
+        model = installed_model(endpoint)
+        if not get_current_worker().is_cancelled:
+            self.call_from_thread(self._show_ollama_model, endpoint, model)
+
+    def _show_ollama_model(self, endpoint: str, model: str | None) -> None:
+        if isinstance(self.screen, RequestReview) or self.draft_provider != "offline":
+            return
+        if self.query_one("#endpoint", Input).value.strip() != endpoint:
+            return
+        if model:
+            self.query_one("#model", Input).value = model
+            self._message("#api-message", f"Found {model}. Save the provider to use it.")
+        else:
+            self._message("#api-message", "No local model found. Check that Ollama is running and has a model installed.", error=True)
 
     def _diagnose(self, *, use_api: bool) -> None:
         if self.busy:

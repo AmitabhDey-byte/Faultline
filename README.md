@@ -50,7 +50,7 @@ sudo apt update &&
 sudo apt install faultline
 ~~~
 
-You can also download `faultline_0.4.0_amd64.deb` and install it from your download directory with `sudo apt install ./faultline_0.4.0_amd64.deb`. [Latest release](https://github.com/AmitabhDey-byte/Faultline/releases/latest)
+You can also download `faultline_0.4.1_amd64.deb` and install it from your download directory with `sudo apt install ./faultline_0.4.1_amd64.deb`. [Latest release](https://github.com/AmitabhDey-byte/Faultline/releases/latest)
 
 ### Standalone Linux x64 archive
 
@@ -58,7 +58,7 @@ From the directory containing the Linux release archive, extract and install the
 
 ~~~bash
 unpack="$(mktemp -d)"
-tar -xzf faultline-0.4.0-linux-x64.tar.gz -C "$unpack"
+tar -xzf faultline-0.4.1-linux-x64.tar.gz -C "$unpack"
 sudo install -m 0755 "$unpack/faultline" /usr/local/bin/faultline
 faultline
 ~~~
@@ -78,9 +78,9 @@ You can also install into an active virtual environment with `python -m pip inst
 
 ## Terminal workspace
 
-Run `faultline` in a terminal. **Diagnose** opens a multiline editor for error text. **Use API** configures a direct provider. **Help** lists common workflows. **Buy Me a Coffee** shows the support link and opens it on request.
+Run `faultline` in a terminal. **Diagnose** opens a multiline editor for error text. **Providers** configures Ollama, hosted inference, cloud APIs, custom endpoints, or local rules. **Help** lists common workflows. **Buy Me a Coffee** shows the support link and opens it on request.
 
-Use Tab and Shift+Tab to move focus and Enter to activate buttons. F1 opens Help, F2 opens Diagnose, F3 opens Use API, and F4 opens Support. Ctrl+G focuses the menu so you can move with the arrow keys and select with Enter. Ctrl+Q exits. Run `faultline --help` to see the command-line options.
+Use Tab and Shift+Tab to move focus and Enter to activate buttons. F1 opens Help, F2 opens Diagnose, F3 opens Providers, and F4 opens Support. Ctrl+G focuses the menu so you can move with the arrow keys and select with Enter. Ctrl+Q exits. Run `faultline --help` to see the command-line options.
 
 ## Shell setup
 
@@ -264,9 +264,11 @@ Faultline defaults to `http://127.0.0.1:11434/v1/chat/completions`. Set `offline
 
 On a fresh setup, `--local` can discover an already installed Ollama model on loopback and falls back to local rules when the server is unavailable.
 
+In the terminal workspace, press F3, choose **Ollama**, and select **Detect Ollama model** or enter your model ID. Save the provider to use that model in **Diagnose offline**. If Faultline runs in WSL, Ollama's loopback endpoint must be reachable from WSL.
+
 ### Bring your own API key
 
-Open **Use API**, pick a provider and a Chat Completions model available to your account, and paste your API key. Faultline saves the provider and model. On Linux, it stores the key in a `0600` file named `<provider>.key` in the Faultline configuration directory so the shell and CLI can use it. Delete that file to forget the saved key. On Windows, the key entered in the UI lasts for the current session. You can also supply a key through the matching environment variable.
+Open **Providers**, pick a cloud provider and a Chat Completions model available to your account, and paste your API key. Faultline saves the provider and model. On Linux, it stores the key in a `0600` file named `<provider>.key` in the Faultline configuration directory so the shell and CLI can use it. Delete that file to forget the saved key. On Windows, the key entered in the UI lasts for the current session. You can also supply a key through the matching environment variable.
 
 | Provider | Suggested model | Default key variable | API documentation |
 | --- | --- | --- | --- |

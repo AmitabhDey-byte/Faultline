@@ -107,7 +107,7 @@ def show_diagnosis(
     if target and (not target.remote or cloud is not False):
         key_available = not key_env or bool(secret or os.environ.get(key_env))
         if not key_available:
-            warn(f"{target.label} needs an API key. Open Use API in Faultline or set {key_env}.")
+            warn(f"{target.label} needs an API key. Open Providers in Faultline or set {key_env}.")
         else:
             consent = not target.remote or cloud is True or settings.auto_cloud
         if key_available and not consent and sys.stderr.isatty():

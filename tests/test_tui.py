@@ -4,7 +4,7 @@ import sys
 
 import httpx
 import pytest
-from textual.widgets import ContentSwitcher, Input, TextArea
+from textual.widgets import Button, ContentSwitcher, Input, TextArea
 from typer.testing import CliRunner
 
 from faultline import llm, tui
@@ -53,6 +53,67 @@ def test_launcher_navigation_offline_diagnosis_and_coffee(monkeypatch, size):
             assert recent(5)[0][-1] == "A required path could not be found."
 
     asyncio.run(flow())
+
+
+@pytest.mark.parametrize("size", [(156, 41), (42, 16)])
+def test_provider_grid_and_ollama_detection(monkeypatch, size):
+    checked = []
+
+    def detect(endpoint):
+        checked.append(endpoint)
+        return "qwen3.5:4b"
+
+    monkeypatch.setattr(tui, "installed_model", detect)
+
+    async def flow():
+        app = tui.FaultlineApp(Settings())
+        async with app.run_test(size=size) as pilot:
+            await pilot.press("f3")
+            grid = app.query_one("#provider")
+            buttons = list(grid.query(Button))
+            assert len(buttons) == 8
+            assert all(button.region.height > 0 and button.region.bottom <= grid.region.bottom for button in buttons)
+            assert len({(button.region.x, button.region.y) for button in buttons}) == len(buttons)
+
+            app.query_one("#provider-offline").focus()
+            await pilot.press("enter")
+            assert not app.query_one("#api-key", Input).display
+            app.query_one("#detect-ollama").focus()
+            await pilot.press("enter")
+            await app.workers.wait_for_complete()
+            await pilot.pause()
+            assert checked == [Settings().offline_endpoint]
+            assert app.query_one("#model", Input).value == "qwen3.5:4b"
+
+            app.query_one("#save-api").focus()
+            await pilot.press("enter", "f2")
+            assert load_settings().provider == "offline"
+            assert not app.query_one("#review-api").display
+
+            await pilot.press("f3")
+            app.query_one("#provider-hosted").focus()
+            await pilot.press("enter")
+            assert not app.query_one("#model", Input).display
+            app.query_one("#save-api").focus()
+            await pilot.press("enter", "f2")
+            assert load_settings().provider == "hosted"
+            assert app.query_one("#review-api").display
+
+            await pilot.press("f3")
+            app.query_one("#provider-openai-compatible").focus()
+            await pilot.press("enter")
+            app.query_one("#endpoint", Input).value = "https://models.example.invalid/v1/chat/completions"
+            app.query_one("#model", Input).value = "custom-model"
+            app.query_one("#key-env", Input).value = "CUSTOM_API_KEY"
+            assert not app.query_one("#api-key", Input).display
+            app.query_one("#save-api").focus()
+            await pilot.press("enter")
+            settings = load_settings()
+            assert settings.provider == "openai-compatible"
+            assert settings.api_key_env == "CUSTOM_API_KEY"
+
+    asyncio.run(flow())
+
 
 def test_api_setup_preview_cancel_and_send(monkeypatch):
     requests = []
