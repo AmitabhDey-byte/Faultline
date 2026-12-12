@@ -51,13 +51,13 @@ export const capabilities = [
   {
     icon: 'terminal',
     title: 'Shell-aware debugging',
-    body: 'Use Bash or Zsh hooks on Linux and WSL to get an explanation prompt when a command fails. Capture a bounded output tail with faultline shell.',
+    body: 'Get an explanation prompt in Bash or Zsh when a command fails. Faultline can use individual pipeline exit statuses to pinpoint a failed stage.',
     snippet: 'faultline shell --shell zsh',
   },
   {
     icon: 'history',
-    title: 'Local error history',
-    body: 'Return to recent diagnoses and their redacted summaries in a local SQLite history. Clear it at any time.',
+    title: 'Local Error Memory',
+    body: 'Recall relevant diagnoses and verified fix outcomes from a local SQLite database. Clear the history at any time.',
     snippet: 'faultline history --limit 5',
   },
 ] as const;

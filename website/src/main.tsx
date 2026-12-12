@@ -185,15 +185,15 @@ function Privacy() {
       <div className="page-width privacy-grid">
         <div className="section-intro">
           <p className="eyebrow"><Icon name="shield" size={17} /> Privacy &amp; security</p>
-          <h2 id="privacy-heading" tabIndex={-1}>Local by default.</h2>
-          <p>Faultline starts with built-in offline rules. When you choose a cloud provider, you can review a redacted preview before sending diagnostic context. Faultline keeps its history on your machine and leaves every suggested fix for you to run.</p>
+          <h2 id="privacy-heading" tabIndex={-1}>You control what goes online.</h2>
+          <p>Run Faultline offline with built-in rules or a local model. For cloud diagnosis, review a redacted preview before approving a request. Error history stays on your machine, and applying a reviewed fix requires your approval.</p>
           <a className="text-link" href={`${repository}#privacy-and-security`} target="_blank" rel="noreferrer">Read the privacy documentation</a>
         </div>
         <dl className="provider-list" aria-label="Supported integrations">
           <div><dt>Offline rules</dt><dd>Built in, no account required</dd></div>
           <div><dt>Local models</dt><dd>Ollama and compatible loopback servers</dd></div>
-          <div><dt>Cloud APIs</dt><dd>Gemini, OpenAI, Grok, and compatible endpoints</dd></div>
-          <div><dt>Shell hooks</dt><dd>Bash and Zsh on Linux and WSL</dd></div>
+          <div><dt>Cloud inference</dt><dd>Faultline Hosted, Gemini, OpenAI, Grok, OpenRouter, and compatible endpoints</dd></div>
+          <div><dt>Shell integrations</dt><dd>Automatic prompts in Bash and Zsh. Manual shortcuts in Fish and PowerShell.</dd></div>
         </dl>
       </div>
     </section>
@@ -290,9 +290,8 @@ function Roadmap() {
           <a className="text-link" href={`${repository}/issues`} target="_blank" rel="noreferrer">Browse GitHub issues</a>
         </div>
         <div className="roadmap-list">
-          <div><span>Available</span><p>Offline diagnostics, shell prompts, and local error history.</p></div>
+          <div><span>Available</span><p>Read-only Git context, Bash and Zsh pipeline diagnosis, local Error Memory, and fix verification for supported Python dependency errors.</p></div>
           <div><span>On the roadmap</span><p>Broader offline coverage for common Linux errors and evaluation of optional PTY capture.</p></div>
-          <div><span>Feature ideas</span><p>Git context, pipeline-stage diagnosis, and automatic verification of suggested fixes.</p></div>
         </div>
       </div>
     </section>
