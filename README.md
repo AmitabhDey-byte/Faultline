@@ -1,6 +1,6 @@
 # Faultline
 
-Faultline explains failed commands on Windows and Linux. It opens an interactive terminal workspace where you can paste an error, review a probable cause, and decide what to do next. Use offline rules, a model running on your machine, or your own Gemini, OpenAI, or Grok API key.
+Faultline explains failed commands on Windows and Linux. Open its terminal workspace to paste an error, review a probable cause, and decide what to do next. Use offline rules, a local model, Faultline's hosted tier, or your own API key.
 
 Faultline keeps diagnosis close to the command. It shows its confidence and leaves decisions and fixes to you.
 
@@ -10,9 +10,12 @@ Faultline keeps diagnosis close to the command. It shows its confidence and leav
 
 - Interactive terminal workspace for diagnosis, API setup, help, and Buy Me a Coffee.
 - Automatic failure prompts for Bash and Zsh on Linux and WSL.
+- Per-stage exit statuses for Bash and Zsh pipelines, including upstream failures a final exit of zero can hide.
 - Explicit execution with live stdout and stderr, bounded diagnostic capture, and the child’s exit status.
 - Manual diagnosis from an argument, a pipe, or interactive input.
 - Read-only Git context for failed pushes, merges, commits, and branch switches.
+- Fix reviews and verification for supported Python dependency failures.
+- Local Error Memory that recalls relevant diagnoses and records verified fix outcomes.
 - Local models through a loopback Chat Completions server.
 - Gemini, OpenAI, Grok, and custom provider support with your own API key.
 - Compact Rich panels and local, clearable SQLite history.
@@ -47,7 +50,7 @@ sudo apt update &&
 sudo apt install faultline
 ~~~
 
-You can also download `faultline_0.3.6_amd64.deb` and install it from your download directory with `sudo apt install ./faultline_0.3.6_amd64.deb`. [Latest release](https://github.com/AmitabhDey-byte/Faultline/releases/latest)
+You can also download `faultline_0.4.0_amd64.deb` and install it from your download directory with `sudo apt install ./faultline_0.4.0_amd64.deb`. [Latest release](https://github.com/AmitabhDey-byte/Faultline/releases/latest)
 
 ### Standalone Linux x64 archive
 
@@ -55,7 +58,7 @@ From the directory containing the Linux release archive, extract and install the
 
 ~~~bash
 unpack="$(mktemp -d)"
-tar -xzf faultline-0.3.6-linux-x64.tar.gz -C "$unpack"
+tar -xzf faultline-0.4.0-linux-x64.tar.gz -C "$unpack"
 sudo install -m 0755 "$unpack/faultline" /usr/local/bin/faultline
 faultline
 ~~~
@@ -79,7 +82,7 @@ Run `faultline` in a terminal. **Diagnose** opens a multiline editor for error t
 
 Use Tab and Shift+Tab to move focus and Enter to activate buttons. F1 opens Help, F2 opens Diagnose, F3 opens Use API, and F4 opens Support. Ctrl+G focuses the menu so you can move with the arrow keys and select with Enter. Ctrl+Q exits. Run `faultline --help` to see the command-line options.
 
-## Bash and Zsh setup
+## Shell setup
 
 On Linux and WSL, run `faultline shell` to open a shell with automatic failure diagnosis and output capture. Run your commands normally inside it. You can choose Bash or Zsh with `faultline shell --shell bash` or `faultline shell --shell zsh`. Type `exit` to return to your original shell.
 
@@ -91,11 +94,15 @@ To add the failure prompt to your existing shell startup file, run one of these 
 faultline init                 # Detect the current or configured shell
 faultline init --shell bash    # ~/.bashrc
 faultline init --shell zsh     # $ZDOTDIR/.zshrc or ~/.zshrc
+faultline init --shell fish    # Fish conf.d startup file
+faultline init --shell powershell  # Current user's PowerShell profile
 ~~~
 
 Open a new interactive shell to activate the hook. Bash login shells need their login startup file to source `.bashrc`. For a custom startup path or a `ZDOTDIR` that your shell does not export, pass `--rc /path/to/.zshrc`. Re-running `init` refreshes the hook and keeps a single startup block.
 
-After a failed command, the hook asks whether to explain it. With an API provider configured, review the context and type `y` to approve the request. Bash uses interactive history to identify the command and preserves existing `PROMPT_COMMAND` entries. Zsh uses its `preexec` and `precmd` hook arrays. The hook in a regular shell collects command text and exit status. `faultline shell` also keeps a bounded output tail in memory and resets it before each command.
+After a failed command, the hook asks whether to explain it. With an API provider configured, review the context and type `y` to approve the request. Bash uses interactive history to identify the command and preserves existing `PROMPT_COMMAND` entries. Zsh uses its `preexec` and `precmd` hook arrays. The hook collects command text and exit statuses. `faultline shell` also keeps a bounded output tail in memory and resets it before each command.
+
+Use `fl` or `wtf` to ask for the recent failure. Fish and PowerShell use these manual shortcuts. PowerShell also installs `Invoke-Faultline` and keeps its built-in `fl` alias for `Format-List`. The PowerShell shortcut uses the previous top-level history entry and the status available at invocation.
 
 Set `faultline config auto_detect false` to disable automatic prompts. The change takes effect on the next detected failure. To remove the integration, delete the block between the Faultline comments in your startup file and restart the shell.
 
@@ -146,6 +153,22 @@ Put Faultline options before `--` and child arguments after it. For a child expr
 
 On Windows PowerShell, try `faultline run -- cmd.exe /d /c "echo demo failed 1>&2 & exit /b 7"`. Read `$LASTEXITCODE` immediately afterward to see the child's status.
 
+### Diagnose a pipeline
+
+Open `faultline shell --shell bash` or `faultline shell --shell zsh` and try this read-only example.
+
+~~~bash
+printf '%s\n' hello | grep --faultline-demo-invalid-option hello | sort
+~~~
+
+`grep` reports an invalid option and `sort` can still exit zero. Faultline can show each stage’s status alongside the pipeline exit status and the current `pipefail` setting. Successful pipelines are quiet. A search with no matches or a producer stopped by an early reader stays quiet when the pipeline as a whole succeeds. If the pipeline fails, the diagnosis distinguishes these cases from unexpected nonzero statuses.
+
+Bash reads `PIPESTATUS` and Zsh reads `pipestatus` at the prompt. Faultline never reruns the pipeline or changes `pipefail` or `errexit`. It uses the last observable foreground pipeline. If a chain leaves a later command’s status at the prompt, earlier statuses are unavailable. If a trap replaces the stage statuses, or the command text is missing or ambiguous, Faultline shows the available evidence and leaves the uncertain fields blank. A shell that exits under `set -e` before returning to a prompt has no opportunity to diagnose.
+
+With `faultline shell`, the captured output tail combines stdout and stderr from the terminal. It can show clues such as an empty-input error, and individual output lines have no guaranteed stage attribution. An ordinary shell hook can report statuses without this output tail. To refresh an existing hook after upgrading, run `faultline init --shell bash` or `faultline init --shell zsh` and open a new session.
+
+Per-stage capture is available in the Bash and Zsh hooks on Linux and WSL. In PowerShell and CMD, `faultline run` captures the launched process’s exit code and output. PowerShell’s `$LASTEXITCODE` refers to the last native program or script. Similarly, `faultline run -- bash -c '…'` captures the overall shell process result. Use the interactive Bash or Zsh hook for per-stage information.
+
 ### Git-aware diagnosis
 
 Run a Git command through Faultline to include its output and relevant repository state. For example, use `faultline run --local -- git push` when you intend to push. A failed push can be explained using the current branch, detached HEAD state, tracking configuration, and locally recorded ahead/behind counts. Faultline can also identify merge conflicts, changes that block a branch switch, and commit identity problems. Git errors pasted into the terminal workspace or `faultline diagnose` use the current working directory for inspection. Use `faultline shell` on Linux and WSL when you want the automatic prompt to include the failed command’s output.
@@ -154,9 +177,73 @@ Git inspection works on Windows, Linux, and WSL when Git is on PATH. It uses rea
 
 If Git or some repository facts are unavailable, Faultline uses the remaining error evidence. With an API provider selected, the request includes only Git facts relevant to the failure. Faultline masks Git remote URLs in the command and output sent for diagnosis. The preview shows the same Git fields included in the request.
 
+### Review and verify a fix
+
+Use `faultline run --verify -- COMMAND [ARGS...]` in an interactive terminal for a command that can be safely retried without input. For example, try a missing dependency in a disposable virtual environment on Linux or WSL.
+
+~~~bash
+demo="$(mktemp -d)"
+python3 -m venv "$demo/venv"
+faultline run --verify -- "$demo/venv/bin/python" -c "import requests"
+~~~
+
+On Windows PowerShell, use the same command with a Windows virtual environment.
+
+~~~powershell
+$demo = Join-Path ([IO.Path]::GetTempPath()) ("faultline-fix-" + [guid]::NewGuid())
+py -3 -m venv $demo
+faultline run --verify -- (Join-Path $demo 'Scripts\python.exe') -c "import requests"
+~~~
+
+1. Review the diagnosis, exact fix command, target environment, risks, and whether the fix needs administrator privileges. Type `y` to execute it. Enter or `n` declines and Ctrl+C cancels.
+2. Faultline captures the fix command's exit status and redacted output tails. After a successful installation, it asks the original interpreter whether it can locate the missing module.
+3. Review the original command and approve the retry separately. Faultline uses the original arguments, executable, working directory, and environment. The retry runs without stdin and can repeat the original command's side effects.
+4. Faultline checks the retry exit status and looks for the original error signature. It reports incomplete evidence or a declined retry as inconclusive. A failed retry gets a new local diagnosis. The wrapper returns the original command's exit status.
+
+Executable fixes are limited to built-in mappings for recognized missing Python modules in virtual environments. For example, `requests` maps to the Requests distribution and `yaml` maps to PyYAML. The fix downloads wheels from PyPI, uses isolated pip settings, and can change dependencies inside the virtual environment. `--local` controls inference consent. An approved installer can still use the network. Fixes and retries have time limits. Model suggestions and high-risk actions are presented for manual review. Pasted errors and shell-hook diagnoses lack the original invocation needed for a retry.
+
+### Error Memory
+
+~~~bash
+faultline memory
+faultline memory search requests
+faultline memory clear
+~~~
+
+Error Memory keeps a local record of each diagnosis. It normalizes changing details such as stack-trace line numbers, request IDs, and timestamps to match similar error messages. Recall still requires the same project, working directory, and command context. For a direct Python invocation, Faultline checks the resolved interpreter and virtual environment. A prior diagnosis appears beside the new one for review, and any fix still requires approval.
+
+`faultline run --verify` records whether you accepted a fix. Faultline marks the fix **Verified** after the original command succeeds on retry and the captured error disappears. An accepted fix without enough retry evidence is **Inconclusive**. Manual fixes remain **Unrecorded** unless Faultline observed a built-in fix decision.
+
+The memory and summary history share one SQLite database and the `history_limit` retention setting. Memory keeps the executable and flag names, masks argument values, and stores redacted summaries, resolutions, exit-status context, and hashed project and environment identifiers. Raw output and environment variables stay out of the database. Past records stay local, including when you use an API provider for a new diagnosis. Existing summaries remain available in `faultline history`.
+
+`faultline memory clear` asks for confirmation before clearing both memory and history. Use `--yes` for an explicitly confirmed scripted clear. `faultline history --clear` also clears the shared database. If the database is busy or unreadable, new diagnoses can continue. A confirmed clear can reset an unreadable database.
+
+### Review a source patch and restart
+
+~~~bash
+faultline watch -- python app.py
+faultline undo
+~~~
+
+`watch` streams the foreground command's usual output. When the command fails, Faultline tries to locate the project frame in a Python, Node.js, GCC/Clang, Rust, or Go trace and checks available runtime and package versions. The API preview shows up to 15 source lines on each side of the reported line. Faultline masks home directory names, connection strings, and recognized secrets before sending approved context.
+
+A model can propose a small edit in the reported file. Faultline validates the path and line range and shows a colored unified diff. Press **A** to apply and retry, **E** to open the reported line in your configured `EDITOR`, or **S** or Enter to skip. A running dev server is retried only after a patch is applied. In Bash or Zsh hook mode, an approved patch can be applied and you control when to rerun the original shell input.
+
+Faultline preserves existing line endings and checks indentation, limits changes to 25 lines, and protects paths outside the project, symlinks, credentials, environment files, and lockfiles. Before writing, it stores a local snapshot in `.faultline/backups/`. Run `faultline undo` from the same project to restore the latest patch if the file still matches its applied version.
+
 ## Choose an inference provider
 
-`local` uses built-in offline rules and is the default. When a configured model fails or you decline cloud consent, Faultline falls back to those rules.
+On a fresh setup, Faultline selects the keyless hosted endpoint unless it finds a supported API key in your environment. Cloud inference asks for approval by default. When a model is unavailable, rate-limited, or declined, Faultline falls back to built-in rules. Set `faultline config provider local` to use those rules directly.
+
+The hosted backend is in `worker/`. It serves the existing website assets and handles `POST /v1/chat/completions` through Workers AI with a rate limit. Build the website and deploy the Worker from an authenticated Cloudflare account to activate that route.
+
+~~~bash
+npm --prefix website ci
+npm --prefix website run build
+npx wrangler deploy --config worker/wrangler.jsonc
+~~~
+
+Use `npx wrangler deploy --dry-run --config worker/wrangler.jsonc` to check the bundle before deployment.
 
 ### Run a model offline
 
@@ -175,6 +262,8 @@ faultline diagnose 'PermissionError: permission denied'
 
 Faultline defaults to `http://127.0.0.1:11434/v1/chat/completions`. Set `offline_endpoint` to another compatible loopback service if needed. Faultline uses loopback addresses exclusively in offline mode. Use a local-only runner so it processes requests on your machine.
 
+On a fresh setup, `--local` can discover an already installed Ollama model on loopback and falls back to local rules when the server is unavailable.
+
 ### Bring your own API key
 
 Open **Use API**, pick a provider and a Chat Completions model available to your account, and paste your API key. Faultline saves the provider and model. On Linux, it stores the key in a `0600` file named `<provider>.key` in the Faultline configuration directory so the shell and CLI can use it. Delete that file to forget the saved key. On Windows, the key entered in the UI lasts for the current session. You can also supply a key through the matching environment variable.
@@ -184,6 +273,7 @@ Open **Use API**, pick a provider and a Chat Completions model available to your
 | `gemini` | `gemini-3.5-flash-lite` | `GEMINI_API_KEY` | [Gemini API](https://aistudio.google.com/docs/models/gemini-3.5-flash-lite) |
 | `openai` | `gpt-6-luna` | `OPENAI_API_KEY` | [OpenAI API](https://developers.openai.com/api/docs/models/gpt-6-luna) |
 | `grok` | `grok-4.3` | `XAI_API_KEY` | [Grok API](https://docs.grok.com/developers/models/grok-4.3) |
+| `openrouter` | `openrouter/free` | `OPENROUTER_API_KEY` | [OpenRouter API](https://openrouter.ai/docs/quickstart) |
 
 ~~~bash
 faultline config model gemini-3.5-flash-lite
@@ -205,7 +295,7 @@ The terminal workspace shows a redacted preview for every API request. At the co
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `provider` | `"local"` | `local`, `offline`, `gemini`, `openai`, `grok`, or `openai-compatible` |
+| `provider` | `"hosted"` on fresh setup | `local`, `offline`, `hosted`, `gemini`, `openai`, `grok`, `openrouter`, or `openai-compatible` |
 | `endpoint` | `""` | Full Chat Completions URL for the custom provider |
 | `offline_endpoint` | `"http://127.0.0.1:11434/v1/chat/completions"` | Loopback URL for a local model server |
 | `model` | `""` | Model identifier for offline, named, and custom LLM providers |
@@ -213,15 +303,15 @@ The terminal workspace shows a redacted preview for every API request. At the co
 | `auto_detect` | `true` | Prompt after failures detected by the shell hook |
 | `auto_cloud` | `false` | Grant standing cloud consent for diagnoses |
 | `timeout` | `30.0` | HTTP timeout in seconds per network operation or wait for the next response chunk, greater than zero and up to 120 |
-| `history_limit` | `50` | Maximum retained diagnoses, up to 10,000. Set to `0` to disable and clear history. |
+| `history_limit` | `50` | Maximum retained diagnoses, up to 10,000. Set to `0` with `faultline config` to disable and clear memory and history. |
 
 ## Privacy and security
 
 Cloud requests are opt-in. Faultline sends the available redacted command text, exit status, bounded output tails, and relevant Git facts for Git failures. It does not send an environment dump, shell history log, or working directory listing. It masks common credential assignments, headers, tokens, keys, and recognizable secret environment values. Redaction is heuristic. Review the preview before approving sensitive requests, or force local diagnosis.
 
-History stores timestamps, exit statuses, providers, confidence and redacted summaries. Summaries can still contain details derived from your error text. The database lives in `$XDG_STATE_HOME/faultline/history.sqlite3` or `~/.local/state/faultline/history.sqlite3` on Linux and `%LOCALAPPDATA%\Faultline\history.sqlite3` on Windows. `faultline history --clear` deletes all saved diagnoses. Captured streams are buffered in memory.
+The local database lives in `$XDG_STATE_HOME/faultline/history.sqlite3` or `~/.local/state/faultline/history.sqlite3` on Linux and `%LOCALAPPDATA%\Faultline\history.sqlite3` on Windows. Redacted summaries can still include details derived from error text. Captured streams are buffered in memory.
 
-Faultline never runs suggested fixes, elevates permissions, or adds telemetry. `init` explicitly installs user-level startup hooks. No background service is required.
+Faultline executes built-in fixes only after explicit approval in `run --verify`. A model-proposed edit goes through local validation, a diff preview, and separate apply consent. Faultline never elevates permissions or adds telemetry. `init` explicitly installs user-level startup hooks. No background service is required.
 
 ## Architecture
 
@@ -231,10 +321,17 @@ Faultline never runs suggested fixes, elevates permissions, or adds telemetry. `
 | `faultline/tui.py` | Keyboard and mouse navigation, terminal editor, API setup, and request review |
 | `faultline/config.py` | Validated TOML configuration and private file writes |
 | `faultline/core.py` | Diagnostic data, redaction, and offline rules |
+| `faultline/context/` | Trace parsing, project source windows, version checks, and path redaction |
+| `faultline/editor/` | Structured patch contract, diff validation, local snapshots, and undo |
+| `faultline/backends/`, `worker/` | Provider discovery and the deployable keyless backend |
+| `faultline/runner/` | Foreground restart loop, editor launch, and patch confirmation |
+| `faultline/pipeline.py` | Shell stage metadata, command matching, and status classification |
+| `faultline/fixes.py` | Built-in fix plans, approval, dependency checks, and retry comparison |
 | `faultline/git_context.py` | Read-only Git inspection and failure-specific context |
 | `faultline/llm.py` | Provider contract, HTTP client, and response validation |
 | `faultline/shell.py`, `shell/` | Shell installation, command execution, and stream capture |
-| `faultline/storage.py` | SQLite history and retention |
+| `faultline/memory.py` | Error signatures, project and command matching, and storage redaction |
+| `faultline/storage.py` | SQLite history, Error Memory lookups, fix outcomes, and retention |
 
 ## Develop and test
 
@@ -257,15 +354,15 @@ python scripts/build_standalone.py
 
 On Windows, run `npm.cmd pack --pack-destination dist` after the standalone build. On Linux, the build writes the installable release archive to `dist/`. Run `python scripts/build_apt.py --signing-key <fingerprint>` with `dpkg-deb`, `apt-ftparchive`, and GnuPG to produce the signed APT assets in `dist/apt`. Use the existing Faultline archive key to sign updates, and publish the assets to `apt/` on the `apt-repository` branch used by GitHub Pages. Attach the `.deb` to the GitHub release for direct downloads.
 
-The terminal workspace and npm metadata use the supplied Buy Me a Coffee homepage. For a release that sends supporters to a specific creator, set the creator page URL in `faultline/tui.py` and `package.json`.
+The terminal workspace and npm metadata link to the maintainer's Buy Me a Coffee profile.
 
 ## Known limitations
 
-- The hooks evaluate the status of the whole command line. An earlier command or pipeline segment can fail while the overall status is zero. Bash commands omitted from history and interrupted commands can be skipped.
+- Pipeline statuses come from the last foreground pipeline visible to the hook. Additional commands and traps can replace them. Bash commands omitted from history and interrupted commands can be skipped.
 - Capture mode pipes stdout and stderr separately and inherits stdin. Programs may buffer output or change behavior when they see a pipe. For editors, pagers, and interactive programs with terminal-specific output, use `--passthrough`. Output that goes directly to the terminal or is redirected by the child cannot be captured.
 - Capture retains up to 8 KiB of each stream and is intended for foreground commands. Use passthrough for commands that leave descendants using inherited output streams.
-- The original command output is streamed as-is. Redaction applies to diagnosis and transmission. Local rules recognize a limited set of errors, and cloud responses may be wrong. Suggested fixes are unverified.
-- The standalone npm package targets Windows x64. Automatic shell hooks are available on Linux and WSL.
+- The original command output is streamed as-is. Redaction applies to diagnostic output, inference requests, and captured fix and retry output. Local rules recognize a limited set of errors, and cloud responses may be wrong.
+- The standalone npm package targets Windows x64. Automatic failure prompts and terminal capture use Bash or Zsh on Linux and WSL. Fish and PowerShell provide manual diagnosis shortcuts.
 
 ## Roadmap
 
