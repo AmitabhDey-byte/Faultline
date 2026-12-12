@@ -6,7 +6,11 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, StringConstraints
 from rich.text import Text
 
+from .context import SourceWindow, inspect_error
+from .context.redactor import redact_paths_and_connections
+from .editor.contract import CodePatch
 from .git_context import GitContext, collect_git_context, redact_remote_urls
+from .pipeline import PipelineContext, pipeline_details
 
 CAPTURE_LIMIT = 8192
 COMMAND_LIMIT = 2048
@@ -65,7 +69,7 @@ def redact(text: str, key_env: str = "", *, secret: str = "") -> str:
     clean = _TOKEN.sub("[REDACTED]", clean)
     for value in sorted(known_secrets, key=len, reverse=True):
         clean = clean.replace(value, "[REDACTED]")
-    return clean
+    return redact_paths_and_connections(clean)
 
 
 @dataclass(frozen=True)
@@ -76,6 +80,8 @@ class Failure:
     stderr: str | None = None
     terminal_output: str | None = None
     git: GitContext | None = None
+    pipeline: PipelineContext | None = None
+    grounding: dict | None = None
 
     def prepared(
         self, key_env: str = "", *, secret: str = "", argv: list[str] | None = None,
@@ -84,13 +90,26 @@ class Failure:
             _TERMINAL_CODES.sub("", (value or "")[-CAPTURE_LIMIT:])
             for value in (self.stderr, self.stdout, self.terminal_output)
         )
-        git = self.git or collect_git_context(self.command, evidence, argv=argv)
+        git = self.git
+        if git is None and self.pipeline is None:
+            git = collect_git_context(self.command, evidence, argv=argv)
+        elif git is None:
+            failed = [stage.command for stage in self.pipeline.stages if stage.kind == "failed"]
+            if len(failed) == 1 and failed[0] and re.match(r"git\s", failed[0]):
+                git = collect_git_context(failed[0], evidence)
         return replace(self, git=git).redacted(key_env, secret=secret)
 
     def redacted(self, key_env: str = "", *, secret: str = "") -> "Failure":
         def clean(value: str) -> str:
             value = redact(value, key_env, secret=secret)
-            return redact_remote_urls(value) if self.git is not None else value
+            return redact_remote_urls(value) if self.git is not None or self.pipeline is not None else value
+
+        pipeline = self.pipeline
+        if pipeline is not None:
+            pipeline = replace(pipeline, stages=tuple(
+                replace(stage, command=clean(stage.command)[:512]) if stage.command else stage
+                for stage in pipeline.stages
+            ))
 
         return Failure(
             command=clean(self.command)[:COMMAND_LIMIT],
@@ -100,6 +119,8 @@ class Failure:
             terminal_output=None if self.terminal_output is None else clean(self.terminal_output)[-CAPTURE_LIMIT:],
             git=(replace(self.git, branch=clean(self.git.branch)[:160])
                  if self.git is not None and self.git.branch is not None else self.git),
+            pipeline=pipeline,
+            grounding=self.grounding,
         )
 
     def payload(self) -> dict:
@@ -108,7 +129,24 @@ class Failure:
             context["git"] = self.git.fields()
         else:
             context.pop("git")
+        if self.pipeline is None:
+            context.pop("pipeline")
+        if self.grounding is None:
+            context.pop("grounding")
         return context
+
+
+def ground_failure(
+    failure: Failure, key_env: str = "", *, secret: str = "", argv: list[str] | None = None,
+    allow_patch: bool = False,
+) -> tuple[Failure, SourceWindow | None]:
+    evidence = "\n".join(_TERMINAL_CODES.sub("", (value or "")[-CAPTURE_LIMIT:])
+                         for value in (failure.stderr, failure.terminal_output, failure.stdout))
+    prepared = failure.prepared(key_env, secret=secret, argv=argv)
+    context, source = inspect_error(evidence, argv, lambda text: redact(text, key_env, secret=secret))
+    if context is not None and source is not None and allow_patch:
+        context["patch_review"] = True
+    return replace(prepared, grounding=context), source
 
 
 ShortText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=700)]
@@ -123,6 +161,7 @@ class Diagnosis(BaseModel):
     solution: ShortText
     why: ShortText
     confidence: Literal["low", "medium", "high"]
+    patch: CodePatch | None = None
 
 
 def diagnosis_text(result: Diagnosis, provider: str, key_env: str = "", *, secret: str = "") -> Text:
@@ -142,21 +181,46 @@ def preview_text(failure: Failure, label: str, endpoint: str, model: str) -> Tex
     for field, value in (
         ("Command", failure.command), ("Exit status", failure.status),
         ("Stdout tail", failure.stdout), ("Stderr tail", failure.stderr),
-        ("Terminal output tail", failure.terminal_output),
+        ("Shared terminal output tail" if failure.pipeline else "Terminal output tail", failure.terminal_output),
     ):
         if value is not None and value != "":
             preview.append(f"\n\n{field}\n", style="bold")
             preview.append(str(value))
+    if failure.pipeline is not None:
+        preview.append("\n\nPipeline\n", style="bold")
+        preview.append(pipeline_details(failure.pipeline))
     if failure.git and failure.git.fields():
         preview.append("\n\nGit context\n", style="bold")
         preview.append("\n".join(
             f"{field.replace('_', ' ').capitalize()}: {str(value).replace('_', ' ') if field in {'issue', 'remote_access'} else value}"
             for field, value in failure.git.fields().items()
         ))
+    if failure.grounding:
+        preview.append("\n\nProject context\n", style="bold")
+        preview.append(format_grounding(failure.grounding, excerpt=True))
     return preview
 
 
+def format_grounding(grounding: dict, *, excerpt: bool = False) -> str:
+    lines = []
+    if source := grounding.get("source"):
+        lines.append(f"{source['file']}:{source['line']}")
+        if excerpt:
+            lines.extend(f"{line_number:>4}  {line}"
+                         for line_number, line in enumerate(source["lines"], source["first_line"]))
+    if versions := grounding.get("versions"):
+        lines.extend(f"{name} · {version}" for name, version in versions.items())
+    return "\n".join(lines)
+
+
 _MISSING_MODULE = re.compile(r"""ModuleNotFoundError:\s*No module named ['"]([\w.]+)['"]""")
+
+
+def missing_module(failure: Failure) -> str | None:
+    for output in (failure.stderr, failure.stdout, failure.terminal_output):
+        if output and (match := _MISSING_MODULE.search(output)):
+            return match[1]
+    return None
 
 _GIT_ADVICE = {
     "authentication": (
@@ -294,27 +358,93 @@ def diagnose_git(git: GitContext) -> Diagnosis | None:
     return None
 
 
+def has_missing_module(failure: Failure, module: str) -> bool:
+    return any(
+        match[1] == module
+        for output in (failure.stderr, failure.stdout, failure.terminal_output)
+        for match in _MISSING_MODULE.finditer(output or "")
+    )
+
+
+_EMPTY_INPUT = re.compile(
+    r"EmptyDataError:\s*No columns to parse|EOFError:\s*EOF when reading a line|"
+    r"\b(?:no input data|input (?:is|was) empty|empty input)\b",
+    re.I,
+)
+
+
+def diagnose_pipeline(failure: Failure, pipeline: PipelineContext) -> Diagnosis:
+    nonzero = [(index, stage) for index, stage in enumerate(pipeline.stages, 1) if stage.status]
+    failed = [(index, stage) for index, stage in nonzero if stage.kind == "failed"]
+    matches = any(stage.kind == "no_match" for _, stage in nonzero)
+    broken_pipe = any(stage.kind == "broken_pipe" for _, stage in nonzero)
+    evidence = "\n".join(stream for stream in (failure.stderr, failure.stdout, failure.terminal_output) if stream)
+    solution = "Review the identified stages and the shared output. Check each failing stage's input and arguments."
+
+    if failed:
+        lead = "Pipeline stage failure"
+        if _EMPTY_INPUT.search(evidence):
+            cause = "The shared output reports empty input. Check what the upstream stages produced."
+        elif any(stage.status in {126, 127} for _, stage in failed):
+            cause = "A stage reported a command lookup or launch problem."
+        elif matches:
+            cause = "A search stage reported no matches. A downstream stage may have received empty input."
+        else:
+            cause = "At least one stage reported an unexpected nonzero status. The shared output may identify its cause."
+            if len(failed) == 1:
+                detail = diagnose_local(replace(failure, status=None, pipeline=None))
+                if detail.confidence != "low":
+                    cause = f"The shared output suggests this cause. {detail.root_cause}"[:700]
+                    solution = detail.solution
+    elif broken_pipe:
+        lead = "Pipeline may have a broken pipe"
+        cause = "A downstream command may have closed the pipe before its producer finished writing."
+    elif matches:
+        lead = "Pipeline search found no matches"
+        cause = "A search stage reported no matching input. Downstream stages may have received no data."
+    else:
+        lead = "Pipeline returned a nonzero status"
+        cause = "A condition or comparison in the pipeline can return a nonzero status as its result."
+
+    shown = failed or nonzero
+    summary = ", ".join(f"stage {index} (exit {stage.status})" for index, stage in shown[:8])
+    if len(shown) > 8:
+        summary += f" and {len(shown) - 8} more"
+    status_reason = (
+        "With pipefail enabled, the pipeline returns the rightmost nonzero stage status."
+        if pipeline.pipefail else "The shell reports the final stage's status as the pipeline exit status."
+    )
+    return Diagnosis(
+        error_type=lead,
+        summary=f"Pipeline exit {pipeline.exit_status}. Nonzero status in {summary}.",
+        root_cause=cause,
+        solution=solution,
+        why=status_reason,
+        confidence="medium" if failed or broken_pipe else "high",
+    )
+
+
 def diagnose_local(failure: Failure) -> Diagnosis:
+    if failure.pipeline is not None and failure.pipeline.has_statuses and failure.pipeline.should_diagnose:
+        return diagnose_pipeline(failure, failure.pipeline)
     if failure.git and (git_diagnosis := diagnose_git(failure.git)):
         return git_diagnosis
     streams = (failure.stderr or "", failure.stdout or "", failure.terminal_output or "")
-    for output in streams:
-        if module := _MISSING_MODULE.search(output):
-            name = module[1]
-            package = name.partition(".")[0]
-            solution = (
-                "python -m pip install torch"
-                if name == "torch"
-                else f"Activate the intended environment and install the distribution that provides {package}."
-            )
-            return Diagnosis(
-                error_type="Python import error",
-                summary=f"Python could not import {name}.",
-                root_cause="The module is unavailable on the active interpreter’s import path.",
-                solution=solution,
-                why="Installing the dependency in that interpreter’s environment makes it available to your script.",
-                confidence="high",
-            )
+    if name := missing_module(failure):
+        package = name.partition(".")[0]
+        solution = (
+            "python -m pip install torch"
+            if name == "torch"
+            else f"Activate the intended environment and install the distribution that provides {package}."
+        )
+        return Diagnosis(
+            error_type="Python import error",
+            summary=f"Python could not import {name}.",
+            root_cause="The module is unavailable on the active interpreter’s import path.",
+            solution=solution,
+            why="Installing the dependency in that interpreter’s environment makes it available to your script.",
+            confidence="high",
+        )
     output = "\n".join(streams)
     if failure.status == 127 or re.search(r": (?:command not found|not found)$", output, re.M):
         return Diagnosis(
