@@ -24,7 +24,7 @@ from .editor.contract import CodePatch
 from .editor.diff_engine import preview_patch
 from .fixes import Invocation, command_risk, verify_fix
 from .git_context import collect_git_context
-from .llm import analyze
+from .llm import analyze, valid_key
 from .memory import identify, private_text
 from .pipeline import collect_pipeline, include_pipe_errors, pipeline_details
 from .runner.shell_hook import choice, open_editor
@@ -105,9 +105,10 @@ def show_diagnosis(
     consent = False
     reviewed = False
     if target and (not target.remote or cloud is not False):
-        key_available = not key_env or bool(secret or os.environ.get(key_env))
+        key = secret or os.environ.get(key_env, "")
+        key_available = not key_env or valid_key(key)
         if not key_available:
-            warn(f"{target.label} needs an API key. Open Providers in Faultline or set {key_env}.")
+            warn(f"{target.label} needs a valid API key. Open Providers or set {key_env}. Using local rules.")
         else:
             consent = not target.remote or cloud is True or settings.auto_cloud
         if key_available and not consent and sys.stderr.isatty():
@@ -119,6 +120,10 @@ def show_diagnosis(
             reviewed = True
             if hook_prompt and not consent:
                 return False
+            if not consent:
+                warn(f"{target.label} request skipped. Using local rules.")
+        elif key_available and not consent:
+            warn(f"{target.label} requires approval. Use --cloud to approve this request. Using local rules.")
     elif cloud:
         warn("API inference is unconfigured. Using local rules.")
     if hook_prompt and not reviewed and not acknowledged:
@@ -521,7 +526,20 @@ def hook(
         if pipeline_shell in {"bash", "zsh"} else None
     )
     if status == 0 and (pipeline is None or not pipeline.should_diagnose):
-        return
+        # Keep the shell's last failure when this pipeline needs no diagnosis.
+        raise typer.Exit(1)
+    terminal_output = None
+    capturing = sys.platform.startswith("linux") and bool(os.environ.get("FAULTLINE_TERMINAL_SESSION"))
+    if capturing:
+        from .terminal_session import output_tail, remember_output
+
+        terminal_output = output_tail(last_failure=manual)
+    if pipeline is not None:
+        pipeline = include_pipe_errors(pipeline, terminal_output)
+        if not pipeline.should_diagnose:
+            raise typer.Exit(1)
+    if capturing and not manual:
+        remember_output()
     try:
         settings = load_settings()
     except (ConfigError, OSError) as error:
@@ -529,15 +547,6 @@ def hook(
         return
     if not settings.auto_detect and not manual:
         return
-    terminal_output = None
-    if sys.platform.startswith("linux") and os.environ.get("FAULTLINE_TERMINAL_SESSION"):
-        from .terminal_session import output_tail
-
-        terminal_output = output_tail()
-    if pipeline is not None:
-        pipeline = include_pipe_errors(pipeline, terminal_output)
-        if not pipeline.should_diagnose:
-            return
     show_diagnosis(Failure(command, status, stderr=error, terminal_output=terminal_output, pipeline=pipeline),
                    settings, hook_prompt=True, allow_patch=True, acknowledged=manual)
 

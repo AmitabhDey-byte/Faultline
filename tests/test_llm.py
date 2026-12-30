@@ -5,7 +5,7 @@ import pytest
 from typer.testing import CliRunner
 
 from faultline import cli, llm
-from faultline.config import Settings, config_path, as_toml, write_private
+from faultline.config import API_PROVIDERS, Settings, config_path, as_toml, write_private
 from faultline.core import Failure
 from faultline.llm import InferenceError, OpenAICompatible
 
@@ -41,6 +41,10 @@ def test_parse_completion_and_auth(monkeypatch, fenced):
         assert request.headers["Authorization"] == "Bearer dummy-bearer"
         payload = json.loads(request.content)
         assert payload["model"] == SETTINGS.model
+        instructions = payload["messages"][0]["content"]
+        assert "smallest relevant correction" in instructions
+        assert "copyable commands" in instructions
+        assert "concrete verification check" in instructions
         assert json.loads(payload["messages"][1]["content"])["status"] == 23
         content = json.dumps(DIAGNOSIS)
         return completion(f"```json\n{content}\n```" if fenced else content)
@@ -68,6 +72,38 @@ def test_timeout():
 
     with pytest.raises(InferenceError, match="timed out"):
         OpenAICompatible(SETTINGS, httpx.MockTransport(inference)).diagnose(Failure())
+
+
+def test_hosted_uses_configured_timeout_and_a_faultline_user_agent():
+    settings = Settings(provider="hosted", timeout=45.0)
+
+    def inference(request):
+        assert str(request.url) == settings.target.endpoint
+        assert "Authorization" not in request.headers
+        assert request.headers["User-Agent"].startswith("Faultline/")
+        assert request.extensions["timeout"]["read"] == 45
+        payload = json.loads(request.content)
+        assert payload["model"] == "faultline"
+        assert not payload.get("stream")
+        return completion(json.dumps(DIAGNOSIS))
+
+    assert OpenAICompatible(settings, httpx.MockTransport(inference)).diagnose(Failure()).summary == DIAGNOSIS["summary"]
+
+
+@pytest.mark.parametrize(("status", "content_type", "message"), [
+    (200, "text/html; charset=utf-8", "returned a web page"),
+    (404, "text/html", "API route is unavailable"),
+    (405, "text/html", "API route is unavailable"),
+    (502, "application/json", "usable diagnosis"),
+    (503, "application/json", "temporarily unavailable"),
+])
+def test_hosted_distinguishes_routing_and_service_errors(status, content_type, message):
+    transport = httpx.MockTransport(lambda _: httpx.Response(
+        status, headers={"content-type": content_type}, text="private response body",
+    ))
+    with pytest.raises(InferenceError, match=message) as error:
+        OpenAICompatible(Settings(provider="hosted"), transport).diagnose(Failure())
+    assert "private response body" not in str(error.value)
 
 
 def test_stream_progress_before_completion():
@@ -141,6 +177,45 @@ def test_cli_consent_and_redaction(monkeypatch, tmp_path, options, automatic, ex
         assert "private-password" not in requests[0].content.decode()
         assert "[REDACTED]" in requests[0].content.decode()
         assert "Cloud LLM" in result.output
+    elif not options:
+        assert "Cloud LLM requires approval" in result.output
+        assert "--cloud" in result.output
+
+
+@pytest.mark.parametrize("provider", API_PROVIDERS)
+def test_cli_uses_the_selected_provider_after_approval(monkeypatch, tmp_path, provider):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    target = API_PROVIDERS[provider]
+    settings = Settings(provider=provider, model="my-model", history_limit=0)
+    write_private(config_path(), as_toml(settings))
+    monkeypatch.setenv(target.key_env, "test-bearer")
+
+    def inference(request):
+        assert str(request.url) == target.endpoint
+        assert request.headers["Authorization"] == "Bearer test-bearer"
+        assert json.loads(request.content)["model"] == settings.model
+        return completion(json.dumps(DIAGNOSIS))
+
+    monkeypatch.setattr(llm, "OpenAICompatible", lambda settings: OpenAICompatible(
+        settings, httpx.MockTransport(inference)
+    ))
+    result = CliRunner().invoke(cli.app, ["diagnose", "--cloud", "FileNotFoundError: example"])
+    assert result.exit_code == 0, result.output
+    assert f"Provider: {target.label}" in result.output
+    assert "Local rules" not in result.output
+
+
+def test_cli_explains_why_a_missing_key_uses_local_rules(monkeypatch, tmp_path):
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    settings = Settings(provider="gemini", model="my-model", history_limit=0)
+    write_private(config_path(), as_toml(settings))
+    monkeypatch.setattr(llm, "OpenAICompatible", lambda _: pytest.fail("contacted provider without a key"))
+    result = CliRunner().invoke(cli.app, ["diagnose", "--cloud", "FileNotFoundError: example"])
+    assert result.exit_code == 0, result.output
+    assert "Gemini needs a valid API key" in result.output
+    assert "GEMINI_API_KEY" in result.output
+    assert "Provider: Local rules" in result.output
 
 
 def test_api_failure_falls_back_to_local(monkeypatch, tmp_path):
@@ -152,4 +227,20 @@ def test_api_failure_falls_back_to_local(monkeypatch, tmp_path):
     result = CliRunner().invoke(cli.app, ["diagnose", "--cloud", "FileNotFoundError: example"])
     assert result.exit_code == 0
     assert "HTTP 503" in result.output
+    assert "Could not use Cloud LLM" in result.output
     assert "Local rules" in result.output
+
+
+def test_forceful_model_repair_uses_safe_local_guidance(monkeypatch):
+    answer = {**DIAGNOSIS, "solution": "Run kill -9 123 then retry."}
+    monkeypatch.setattr(llm, "OpenAICompatible", lambda settings: OpenAICompatible(
+        settings, httpx.MockTransport(lambda _: completion(json.dumps(answer))),
+    ))
+    result, provider, warning = llm.analyze(
+        Failure(stderr="Error: listen EADDRINUSE: address already in use 127.0.0.1:3000"),
+        SETTINGS, use_model=True,
+    )
+    assert provider == "Cloud LLM"
+    assert "safer repair" in warning
+    assert "port 3000" in result.solution and "normal shutdown" in result.solution
+    assert "kill -9" not in result.solution

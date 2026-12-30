@@ -8,4 +8,5 @@ dist/
 server/wrangler.toml
 server/.dev.vars*
 server/.wrangler/
+worker/.wrangler/
 /.wrangler/

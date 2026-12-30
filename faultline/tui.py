@@ -220,9 +220,10 @@ class FaultlineApp(App[None]):
                 with VerticalScroll(id="diagnose", classes="page"):
                     yield Label("Error output", classes="section-title")
                     yield TextArea(id="editor", tab_behavior="focus", show_line_numbers=True)
+                    yield Static(id="diagnose-provider", classes="hint", markup=False)
                     with Horizontal(classes="actions"):
-                        yield Button("Diagnose offline", id="analyze", variant="primary")
-                        yield Button("Review API request", id="review-api")
+                        yield Button("Diagnose", id="analyze", variant="primary")
+                        yield Button("Use local rules", id="local-rules")
                     yield Static(id="progress", markup=False)
                     yield Static(id="result")
                 with VerticalScroll(id="api", classes="page"):
@@ -386,9 +387,10 @@ class FaultlineApp(App[None]):
         }.get(provider, "Set a model and an API key for this provider."))
 
     def _update_provider(self) -> None:
-        target = self.settings.target
-        self.query_one("#review-api", Button).display = bool(target and target.remote)
-        self.query_one("#active-provider", Static).update(f"Active provider: {_PROVIDERS[self.settings.provider]}")
+        provider = _PROVIDERS[self.settings.provider]
+        self.query_one("#local-rules", Button).display = self.settings.target is not None
+        self.query_one("#diagnose-provider", Static).update(f"Selected provider: {provider}")
+        self.query_one("#active-provider", Static).update(f"Active provider: {provider}")
 
     def _message(self, selector: str, message: str, *, error: bool = False) -> None:
         widget = self.query_one(selector, Static)
@@ -411,8 +413,8 @@ class FaultlineApp(App[None]):
             self._save_provider()
         elif button == "detect-ollama":
             self._detect_ollama()
-        elif button in {"analyze", "review-api"}:
-            self._diagnose(use_api=button == "review-api")
+        elif button in {"analyze", "local-rules"}:
+            self._diagnose(use_provider=button == "analyze")
         elif button == "open-coffee":
             try:
                 with external_launch() as env:
@@ -502,7 +504,7 @@ class FaultlineApp(App[None]):
         else:
             self._message("#api-message", "No local model found. Check that Ollama is running and has a model installed.", error=True)
 
-    def _diagnose(self, *, use_api: bool) -> None:
+    def _diagnose(self, *, use_provider: bool) -> None:
         if self.busy:
             return
         editor = self.query_one("#editor", TextArea)
@@ -514,11 +516,11 @@ class FaultlineApp(App[None]):
         target = settings.target
         secret = self.session_key or saved_api_key(settings.provider)
         key_env = target.key_env if target else ""
-        review = bool(use_api and target and target.remote)
-        if review and target:
+        if use_provider and target and target.remote:
             if target.key_env and not valid_key(secret or os.environ.get(target.key_env, "")):
                 if settings.provider in API_PROVIDERS:
                     self.action_view("api")
+                    self._choose_provider(settings.provider)
                     self._message("#api-message", f"Enter an API key or set {target.key_env}.", error=True)
                     self.query_one("#api-key", Input).focus()
                 else:
@@ -526,27 +528,27 @@ class FaultlineApp(App[None]):
                 return
         self._set_busy(True)
         self._message("#progress", "Preparing diagnosis…")
-        self._prepare_diagnosis(Failure(stderr=editor.text), settings, key_env, secret, review)
+        self._prepare_diagnosis(Failure(stderr=editor.text), settings, key_env, secret, use_provider)
 
     def _set_busy(self, busy: bool) -> None:
         self.busy = busy
         self.query_one("#analyze", Button).disabled = busy
-        self.query_one("#review-api", Button).disabled = busy
+        self.query_one("#local-rules", Button).disabled = busy
 
     @work(thread=True)
     def _prepare_diagnosis(
-        self, failure: Failure, settings: Settings, key_env: str, secret: str, review: bool,
+        self, failure: Failure, settings: Settings, key_env: str, secret: str, use_provider: bool,
     ) -> None:
         context, _ = ground_failure(failure, key_env, secret=secret)
         if not get_current_worker().is_cancelled:
-            self.call_from_thread(self._review_diagnosis, context, settings, key_env, secret, review)
+            self.call_from_thread(self._review_diagnosis, context, settings, key_env, secret, use_provider)
 
     def _review_diagnosis(
-        self, context: Failure, settings: Settings, key_env: str, secret: str, review: bool,
+        self, context: Failure, settings: Settings, key_env: str, secret: str, use_provider: bool,
     ) -> None:
         target = settings.target
         launch = partial(self._start_diagnosis, context, settings, key_env, secret)
-        if review and target:
+        if use_provider and target and target.remote:
             preview = preview_text(context, target.label, target.endpoint, settings.effective_model)
 
             def on_review(approved: bool | None) -> None:
@@ -558,10 +560,12 @@ class FaultlineApp(App[None]):
 
             self.push_screen(RequestReview(preview), on_review)
         else:
-            launch(bool(target and not target.remote))
+            launch(use_provider and target is not None)
 
     def _start_diagnosis(self, context: Failure, settings: Settings, key_env: str, secret: str, use_model: bool) -> None:
-        self._message("#progress", "Analyzing error…")
+        self.query_one("#result").display = False
+        self._message("#progress", f"Requesting diagnosis from {_PROVIDERS[settings.provider]}…"
+                      if use_model else "Applying local rules…")
         self._run_analysis(context, settings, key_env, secret, use_model)
 
     @work(thread=True)

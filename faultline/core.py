@@ -1,5 +1,7 @@
 import os
 import re
+import shlex
+import sys
 from dataclasses import asdict, dataclass, replace
 from typing import Annotated, Literal
 
@@ -168,7 +170,7 @@ def diagnosis_text(result: Diagnosis, provider: str, key_env: str = "", *, secre
     content = Text()
     for label, value in (
         ("Error type", result.error_type), ("Summary", result.summary), ("Root cause", result.root_cause),
-        ("Suggested solution", result.solution), ("Why it should work", result.why),
+        ("Suggested solution", result.solution), ("Why it should work / how to check", result.why),
     ):
         content.append(f"{label}\n", style="bold")
         content.append(f"{redact(value, key_env, secret=secret)}\n\n")
@@ -215,6 +217,208 @@ def format_grounding(grounding: dict, *, excerpt: bool = False) -> str:
 
 _MISSING_MODULE = re.compile(r"""ModuleNotFoundError:\s*No module named ['"]([\w.]+)['"]""")
 
+# Import names are not necessarily distribution names. Only suggest installation
+# commands for known mappings; the executable-fix allowlist remains independent.
+_PYTHON_PACKAGES = {
+    "bs4": "beautifulsoup4", "cv2": "opencv-python", "dotenv": "python-dotenv",
+    "flask": "Flask", "django": "Django", "fastapi": "fastapi", "httpx": "httpx",
+    "matplotlib": "matplotlib", "numpy": "numpy", "pandas": "pandas", "PIL": "Pillow",
+    "psycopg": "psycopg", "pydantic": "pydantic", "pytest": "pytest", "requests": "requests",
+    "rich": "rich", "scipy": "scipy", "sklearn": "scikit-learn", "sqlalchemy": "SQLAlchemy",
+    "torch": "torch", "transformers": "transformers", "typer": "typer", "uvicorn": "uvicorn",
+    "yaml": "PyYAML",
+}
+_PYTHON_COMMAND = re.compile(r"(?:python(?:3(?:\.\d+)?)?|py)(?:\.exe)?\Z", re.I)
+_NODE_PACKAGE = re.compile(r"""Cannot find (?:module|package) ['"]([^'"\r\n]{1,150})['"]""")
+_PORT = re.compile(r"(?:port\s+|(?:127\.0\.0\.1|0\.0\.0\.0|::):)(\d{1,5})(?!\d)", re.I)
+_MISSING_PATH = re.compile(r"""(?:No such file or directory|cannot find the (?:file|path) specified):\s*['"]([^'"\r\n]{1,220})['"]""", re.I)
+
+
+def _command_head(command: str) -> str:
+    try:
+        words = shlex.split(command, posix=sys.platform != "win32")
+    except ValueError:
+        return ""
+    if not words:
+        return ""
+    return words[0].strip("'\"")
+
+
+def _python_command(failure: Failure) -> str:
+    head = _command_head(failure.command)
+    name = re.split(r"[/\\]", head)[-1]
+    if _PYTHON_COMMAND.fullmatch(name) and re.fullmatch(r"[a-zA-Z0-9_./\\:-]{1,140}", head):
+        return head
+    if _PYTHON_COMMAND.fullmatch(name):
+        # An absolute interpreter may have been redacted. Refer to it in prose
+        # instead of presenting an unusable or unsafe shell command.
+        return name
+    return "python" if sys.platform == "win32" else "python3"
+
+
+def _source_location(failure: Failure) -> str:
+    source = (failure.grounding or {}).get("source")
+    if source:
+        return f"Open {source['file'][:160]}:{source['line']}. "
+    return ""
+
+
+def _python_import_advice(failure: Failure, name: str) -> Diagnosis:
+    module = name.partition(".")[0]
+    python = _python_command(failure)
+    location = _source_location(failure)
+    distribution = _PYTHON_PACKAGES.get(module)
+    runtime = (failure.grounding or {}).get("versions", {})
+    installed = distribution and any(
+        key.casefold() == f"Python package {distribution}".casefold() for key in runtime
+    )
+    if "." in name or module in sys.stdlib_module_names or installed:
+        solution = (
+            f"{location}Check the import spelling and whether a project file shadows {module}. "
+            f"Run {python} -c \"import sys; print(sys.executable)\" with the interpreter used by the failed command. "
+            "Check the package version and import layout before changing dependencies."
+        )
+        cause = "Python could not resolve the named import. An incorrect submodule, interpreter, or import path may be involved."
+    elif distribution:
+        solution = (
+            f"Use the same Python interpreter or active virtual environment as the failed command.\n"
+            f"1. {python} -m pip show {distribution}\n"
+            f"2. If missing, install the project's declared dependencies or run:\n{python} -m pip install {distribution}\n"
+            f"3. Verify with {python} -c \"import {module}\"."
+        )
+        cause = f"The interpreter could not find {name} on its import path."
+    else:
+        solution = (
+            f"{location}Check whether {module} is a project module and whether you launched from the project root. "
+            "If it is a third-party dependency, find its distribution in requirements.txt or pyproject.toml. "
+            f"Install the declared dependencies with the same {python} interpreter, then retry the import."
+        )
+        cause = f"The interpreter could not resolve {name}. The import could be local or provided by a third-party distribution."
+    return Diagnosis(
+        error_type="Python import error", summary=f"Python could not import {name}.",
+        root_cause=cause, solution=solution,
+        why="Using the original interpreter and resolving the actual import makes the module available to the script.",
+        confidence="high",
+    )
+
+
+def _focused_diagnosis(
+    failure: Failure, output: str, kind: str, cause: str, solution: str, verification: str,
+    *, confidence: Literal["medium", "high"] = "high",
+) -> Diagnosis:
+    return Diagnosis(
+        error_type=kind, summary=output.strip()[:240] or kind, root_cause=cause,
+        solution=_source_location(failure) + solution, why=verification, confidence=confidence,
+    )
+
+
+# Match specific failure signatures before broad permission, path and exit-code
+# patterns. Each rule gives the user a concrete correction and a way to check it.
+_ACTIONABLE_ERRORS = (
+    (r"externally-managed-environment", "Python environment is externally managed",
+     "The system Python is managed by the operating system.",
+     "Create a project virtual environment with python3 -m venv .venv. Activate it with source .venv/bin/activate on Bash/Zsh or .venv\\Scripts\\Activate.ps1 on PowerShell. Install the project's dependencies there using python -m pip install -r requirements.txt if that file exists.",
+     "Run python -m pip --version in the activated environment and confirm its path is inside .venv. Retry the original operation."),
+    (r"npm ERR!.*ERESOLVE|npm error.*ERESOLVE|ERESOLVE unable to resolve dependency tree", "npm peer dependency conflict",
+     "npm could not find a set of package versions satisfying the reported peer constraints.",
+     "Read the 'Found' and 'Could not resolve dependency' lines. Run npm ls to inspect the installed tree. Choose a version of the conflicting dependency whose peer range matches the project and update package.json, then run npm install.",
+     "npm ls should report a compatible dependency tree and the original install or build should succeed."),
+    (r"error (?:ENOSPC|28):|No space left on device|There is not enough space on the disk", "Storage exhausted",
+     "The operation ran out of disk space or filesystem capacity.",
+     "Check free space on the affected drive with df -h on Linux or Get-PSDrive -PSProvider FileSystem on PowerShell. On Linux also check df -i for exhausted inodes. Review large files or build caches and free space you can safely reclaim.",
+     "Confirm sufficient free space on the affected filesystem before retrying."),
+    (r"certificate verify failed|CERTIFICATE_VERIFY_FAILED|unable to verify the first certificate|self.signed certificate in certificate chain", "TLS certificate verification failed",
+     "The client could not validate the server certificate against its trusted CA certificates.",
+     "Check the system clock and the server hostname. If your organization uses a TLS-inspecting proxy, configure its approved CA certificate for the failing tool. Update the trusted certificate bundle through your normal package manager.",
+     "Retry the same HTTPS request with certificate verification enabled."),
+    (r"Temporary failure in name resolution|Could not resolve host|\bENOTFOUND\b|\bEAI_AGAIN\b|Name or service not known", "DNS resolution failed",
+     "The client could not resolve the destination hostname.",
+     "Check the hostname printed by the error with nslookup or Resolve-DnsName on PowerShell. If it is correct, check your network, VPN and DNS configuration before retrying.",
+     "The hostname should resolve to the expected server address.",),
+    (r"\bECONNREFUSED\b|ConnectionRefusedError:|Connection refused", "Connection refused",
+     "The target rejected a connection. A service may be stopped, listening on another address or port, or blocked by a local policy.",
+     "Check the host and port in the failed command. On Linux run ss -ltn to list listening TCP sockets. On PowerShell run Get-NetTCPConnection -State Listen. Start the intended service or correct the configured address and port.",
+     "The expected service should listen on that address and accept the original connection."),
+    (r"\bEADDRINUSE\b|Address already in use|Only one usage of each socket address", "Port already in use",
+     "Another socket is already using the address and port requested by the server.",
+     "Identify the listening process with ss -ltnp on Linux or Get-NetTCPConnection -State Listen on PowerShell. Stop it through its normal shutdown command if you own it, or configure the new server to use a free port.",
+     "Confirm the chosen port is available, then start the server and check its listening address."),
+    (r"\b(?:IndentationError|TabError):", "Python indentation error",
+     "The parser encountered an indentation level or mixture of tabs and spaces it could not interpret.",
+     "Align the reported statement with its intended enclosing block. Convert the affected block to consistent indentation. If it follows if, for, while, def, class or try, indent the body one level.",
+     "Run the original Python command again and confirm the indentation error disappears."),
+    (r"\bSyntaxError:", "Syntax error",
+     "The parser cannot interpret the reported line or the preceding incomplete expression.",
+     "Use the caret and surrounding source to locate the unexpected token. Check unmatched quotes, parentheses and missing delimiters on the reported and preceding lines. For Python, check that block headers end in a colon.",
+     "Parse or compile the corrected file with the same language runtime before rerunning the original command."),
+    (r"NameError: name ['\"][^'\"]+['\"] is not defined", "Python name is undefined",
+     "The referenced name has no binding in the scope at the point where it is used.",
+     "Check the exact name in the traceback for spelling, missing imports and initialization order. Define or import it before the failing expression. If it belongs to another object, use the object's attribute.",
+     "Rerun the failing path and confirm the name resolves to the intended value."),
+    (r"AttributeError: ['\"]NoneType['\"] object has no attribute", "Unexpected None value",
+     "The expression returned None where the code expected an object with attributes.",
+     "Trace the assignment or function call that produced None. Check for a missing return statement or unsuccessful lookup. Handle None explicitly if it is allowed, otherwise correct the producer to return the expected object.",
+     "Test both the normal value and the missing-value case."),
+    (r"TypeError: ['\"]NoneType['\"] object is (?:not subscriptable|not iterable)", "Unexpected None value",
+     "A value expected to contain data is None.",
+     "Trace the assignment feeding the failing expression. Look for a function without a return value or an unsuccessful lookup. If missing data is valid, handle None before iterating or indexing it. Otherwise correct the producer.",
+     "Test a missing value and a normal value separately."),
+    (r"TypeError: (?:unsupported operand type|can only concatenate|can't multiply sequence)", "Incompatible Python operand types",
+     "The operation received values whose types do not support the requested operator.",
+     "Inspect the types of both operands at the reported line with type(). Check whether text from input or a CSV needs parsing as a number. Convert only when the intended type is clear, or change the operation to match the values.",
+     "Test the original values and confirm that the expression produces the expected type and result."),
+    (r"ValueError: invalid literal for int\(\)", "Invalid integer input",
+     "The value passed to int() is not a valid integer representation.",
+     "Inspect the input before conversion with repr(). Remove incidental whitespace, validate the expected numeric format, and handle invalid or missing input. If decimal fractions are valid, parse them appropriately instead of calling int() directly.",
+     "Test valid numbers, blank input and the invalid value from the error."),
+    (r"\bKeyError:", "Python dictionary key missing",
+     "The mapping did not contain the key used by the failing expression.",
+     "Inspect the key named in KeyError and the available keys in the mapping just before the failing line. Correct the key spelling or normalize the input. Use dict.get only if a missing key is valid and you have an appropriate default.",
+     "Test the expected input and an input with the key missing."),
+    (r"IndexError: (?:list index out of range|tuple index out of range|string index out of range)", "Python index out of range",
+     "The code indexed a sequence outside its valid bounds.",
+     "Inspect the index and sequence length before the failing statement. Fix the loop bounds or check for empty input before indexing. Prefer iterating over elements directly when the index is unnecessary.",
+     "Test an empty sequence, a single-element sequence and the original input."),
+    (r"\bZeroDivisionError:", "Division by zero",
+     "The denominator evaluated to zero.",
+     "Trace where the denominator is assigned and why zero is possible. Correct invalid input upstream or handle the zero case explicitly before dividing.",
+     "Test both zero and nonzero inputs and confirm the intended result."),
+    (r"JSONDecodeError:|Unexpected token .* in JSON|JSON\.parse:|Unexpected end of JSON input", "Invalid JSON input",
+     "The JSON parser received malformed, truncated, or non-JSON data.",
+     "Check whether the input is empty or an HTML/error response. For a file, run python -m json.tool on the actual filename to locate the first syntax error. For HTTP input, check the response status and Content-Type before parsing.",
+     "The same input should parse successfully and contain the fields expected by the program."),
+)
+
+
+def _diagnose_specific(failure: Failure, output: str) -> Diagnosis | None:
+    if match := _NODE_PACKAGE.search(output):
+        package = match[1]
+        if re.fullmatch(r"(?:@[\w.-]+/)?[a-zA-Z0-9][\w.-]*", package) and ".." not in package:
+            solution = (
+                "From the directory containing package.json, inspect whether the dependency is declared. "
+                f"Run npm ls {package}. If already declared, restore dependencies using the project's package manager. "
+                f"If genuinely missing from an npm project, run npm install {package}."
+            )
+        else:
+            solution = (
+                "Check the reported import path relative to the importing file, including casing and required file extension. "
+                "For a package subpath, check the package exports and installed version before editing the dependency."
+            )
+        return _focused_diagnosis(
+            failure, f"Cannot find module or package {package}", "JavaScript module resolution error",
+            "Node could not resolve the specified import.", solution,
+            "Retry the original import or build after restoring the correct module.", confidence="medium",
+        )
+    for pattern, kind, cause, solution, verification in _ACTIONABLE_ERRORS:
+        if match := re.search(pattern, output, re.I):
+            line_start = output.rfind("\n", 0, match.start()) + 1
+            line_end = output.find("\n", match.end())
+            line = output[line_start:line_end if line_end >= 0 else len(output)]
+            if kind == "Port already in use" and (port := _PORT.search(line)) and int(port[1]) <= 65535:
+                solution = f"Check port {port[1]}. " + solution
+            return _focused_diagnosis(failure, line, kind, cause, solution, verification)
+    return None
+
 
 def missing_module(failure: Failure) -> str | None:
     for output in (failure.stderr, failure.stdout, failure.terminal_output):
@@ -250,13 +454,16 @@ _GIT_ADVICE = {
     "diverged": (
         "Git push rejected",
         "The remote reported that the update would not fast-forward its branch.",
-        "Review the local and remote commits and choose how to integrate the remote changes before retrying.",
+        "Run git status and git fetch, then compare git log --left-right --oneline \"HEAD...@{upstream}\". "
+        "If the upstream has new commits, integrate them with a merge or your project's agreed rebase workflow. "
+        "Resolve conflicts before retrying the push.",
         "Preserving the remote commits lets Git advance the remote branch without discarding history.",
     ),
     "no_upstream": (
         "Git upstream missing",
         "The current local branch has no upstream set for this operation.",
-        "Use git branch -vv to review tracking and choose the intended remote branch.",
+        "Run git branch -vv and git remote. If you intend to publish your current branch, "
+        "run git push -u origin HEAD after confirming origin is the correct remote.",
         "Tracking identifies the remote branch Git should compare with or use by default.",
     ),
     "conflicts": (
@@ -274,13 +481,16 @@ _GIT_ADVICE = {
     "identity": (
         "Git commit identity missing",
         "Git could not determine an author or committer identity.",
-        "Check user.name and user.email in git config and review any author or committer environment overrides.",
+        "Run git config --get user.name and git config --get user.email. "
+        "If either is missing, set the repository's values with git config user.name \"YOUR NAME\" "
+        "and git config user.email \"YOUR EMAIL\" using your actual identity. Retry git commit.",
         "Git needs an identity to attribute a commit.",
     ),
     "nothing_staged": (
         "Git has nothing staged to commit",
         "Git reported that there are no staged changes to record.",
-        "Use git status and git diff --cached to review what would be included in a commit.",
+        "Run git status and git diff. Stage only the files you intend to commit using git add with their paths. "
+        "Review git diff --cached, then retry git commit.",
         "An ordinary commit records changes from the index.",
     ),
     "detached": (
@@ -387,12 +597,16 @@ def diagnose_pipeline(failure: Failure, pipeline: PipelineContext) -> Diagnosis:
             cause = "The shared output reports empty input. Check what the upstream stages produced."
         elif any(stage.status in {126, 127} for _, stage in failed):
             cause = "A stage reported a command lookup or launch problem."
+            if len(failed) == 1:
+                stage = failed[0][1]
+                detail = diagnose_local(replace(failure, command=stage.command or "", status=stage.status, pipeline=None))
+                solution = detail.solution
         elif matches:
             cause = "A search stage reported no matches. A downstream stage may have received empty input."
         else:
             cause = "At least one stage reported an unexpected nonzero status. The shared output may identify its cause."
             if len(failed) == 1:
-                detail = diagnose_local(replace(failure, status=None, pipeline=None))
+                detail = diagnose_local(replace(failure, command=failed[0][1].command or "", status=None, pipeline=None))
                 if detail.confidence != "low":
                     cause = f"The shared output suggests this cause. {detail.root_cause}"[:700]
                     solution = detail.solution
@@ -431,28 +645,25 @@ def diagnose_local(failure: Failure) -> Diagnosis:
         return git_diagnosis
     streams = (failure.stderr or "", failure.stdout or "", failure.terminal_output or "")
     if name := missing_module(failure):
-        package = name.partition(".")[0]
-        solution = (
-            "python -m pip install torch"
-            if name == "torch"
-            else f"Activate the intended environment and install the distribution that provides {package}."
-        )
-        return Diagnosis(
-            error_type="Python import error",
-            summary=f"Python could not import {name}.",
-            root_cause="The module is unavailable on the active interpreter’s import path.",
-            solution=solution,
-            why="Installing the dependency in that interpreter’s environment makes it available to your script.",
-            confidence="high",
-        )
+        return _python_import_advice(failure, name[:150])
     output = "\n".join(streams)
-    if failure.status == 127 or re.search(r": (?:command not found|not found)$", output, re.M):
+    if specific := _diagnose_specific(failure, output):
+        return specific
+    if failure.status == 127 or re.search(r": (?:command not found|not found)$", output, re.M) or re.search(
+        r"is not recognized as the name of a cmdlet|is not recognized as an internal or external command", output, re.I
+    ):
+        executable = _command_head(failure.command)
+        if re.fullmatch(r"[a-zA-Z0-9_.+-]{1,80}", executable):
+            lookup = f"Get-Command {executable}" if sys.platform == "win32" else f"command -v {executable}"
+            solution = f"Run {lookup}. If it produces no result, install the tool from its official instructions or add its existing bin directory to PATH. Open a new shell and check again."
+        else:
+            solution = "Identify the executable named in the error and check it with command -v on Bash/Zsh or Get-Command on PowerShell. Correct its spelling, installation or PATH."
         return Diagnosis(
             error_type="Command not found",
             summary="A command could not be found.",
             root_cause="The executable may be missing, misspelled, or outside PATH.",
-            solution="Check the spelling and run command -v for the executable. Check its installation and PATH.",
-            why="The shell and process launcher use PATH to resolve executable names.",
+            solution=solution,
+            why="The lookup should return the intended executable path before you retry.",
             confidence="high" if "command not found" in output else "medium",
         )
     if re.search(r"PermissionError:|permission denied", output, re.I) or failure.status == 126:
@@ -460,17 +671,25 @@ def diagnose_local(failure: Failure) -> Diagnosis:
             error_type="Access or execution error",
             summary="A file operation or command could not complete.",
             root_cause="The file may lack the needed permissions, or the executable may be unusable.",
-            solution="Check ownership, permissions, and file type for the path mentioned by the command.",
-            why="The operating system needs access to the file and a usable format to execute it.",
+            solution=_source_location(failure) + "Inspect the path named in the error using ls -ld on Linux or "
+                     "Get-Acl -LiteralPath on PowerShell, followed by the actual path. "
+                     "If a script you own needs execution permission on Linux, use chmod u+x on that script. "
+                     "For file access, confirm the intended owner and access mode or choose a writable location.",
+            why="The failing process must have just the access needed for the intended operation. Retry it as the original user.",
             confidence="medium",
         )
     if re.search(r"FileNotFoundError:|No such file or directory", output, re.I):
+        path = _MISSING_PATH.search(output)
+        mentioned = f"Inspect the missing path '{path[1]}'. " if path else "Inspect the path identified by the error. "
+        current = "Get-Location" if sys.platform == "win32" else "pwd"
         return Diagnosis(
             error_type="File not found",
             summary="A required path could not be found.",
             root_cause="The path may be wrong, relative to a different directory, or missing.",
-            solution="Check the path and your working directory. Confirm that the file has been created.",
-            why="Relative paths are resolved from the process’s working directory.",
+            solution=_source_location(failure) + mentioned + f"Run {current} to check the working directory. "
+                     "If the path is relative, run from the intended directory or correct the path in the command or source. "
+                     "If another step supplies this file, run that step first.",
+            why="Confirm the expected file exists at the resolved path before retrying the original command.",
             confidence="medium",
         )
     return Diagnosis(

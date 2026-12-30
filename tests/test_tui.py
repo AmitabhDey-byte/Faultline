@@ -21,6 +21,13 @@ def isolate(monkeypatch, tmp_path):
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
 
 
+async def wait_for_diagnosis(app, pilot):
+    result = app.query_one("#result")
+    async with asyncio.timeout(10):
+        while app.busy or not result.display:
+            await pilot.pause(0.025)
+
+
 @pytest.mark.parametrize("size", [(90, 28), (52, 22)])
 def test_launcher_navigation_offline_diagnosis_and_coffee(monkeypatch, size):
     opened = []
@@ -47,8 +54,7 @@ def test_launcher_navigation_offline_diagnosis_and_coffee(monkeypatch, size):
             await pilot.press("f2")
             app.query_one("#editor", TextArea).text = "FileNotFoundError: sample.txt"
             await pilot.click("#analyze")
-            await app.workers.wait_for_complete()
-            await pilot.pause()
+            await wait_for_diagnosis(app, pilot)
             assert app.query_one("#result").display
             assert recent(5)[0][-1] == "A required path could not be found."
 
@@ -88,7 +94,8 @@ def test_provider_grid_and_ollama_detection(monkeypatch, size):
             app.query_one("#save-api").focus()
             await pilot.press("enter", "f2")
             assert load_settings().provider == "offline"
-            assert not app.query_one("#review-api").display
+            assert "Ollama" in str(app.query_one("#diagnose-provider").render())
+            assert app.query_one("#local-rules").display
 
             await pilot.press("f3")
             app.query_one("#provider-hosted").focus()
@@ -97,7 +104,8 @@ def test_provider_grid_and_ollama_detection(monkeypatch, size):
             app.query_one("#save-api").focus()
             await pilot.press("enter", "f2")
             assert load_settings().provider == "hosted"
-            assert app.query_one("#review-api").display
+            assert "Faultline Hosted" in str(app.query_one("#diagnose-provider").render())
+            assert app.query_one("#local-rules").display
 
             await pilot.press("f3")
             app.query_one("#provider-openai-compatible").focus()
@@ -170,7 +178,11 @@ def test_api_setup_preview_cancel_and_send(monkeypatch):
             app.query_one("#editor", TextArea).text = (
                 f"fatal: Authentication failed for 'https://git:{secret}@example.invalid/repo'"
             )
-            await pilot.click("#review-api")
+            assert "Gemini" in str(app.query_one("#diagnose-provider").render())
+            app.query_one("#editor").focus()
+            await pilot.press("tab")
+            assert app.query_one("#analyze").has_focus
+            await pilot.press("enter")
             await app.workers.wait_for_complete()
             await pilot.pause()
             assert isinstance(app.screen, tui.RequestReview)
@@ -179,14 +191,20 @@ def test_api_setup_preview_cancel_and_send(monkeypatch):
             assert app.screen.query_one("#cancel").has_focus
             await pilot.press("escape")
             assert requests == []
-            await pilot.click("#review-api")
+            await pilot.press("f2", "tab", "tab")
+            assert app.query_one("#local-rules").has_focus
+            await pilot.press("enter")
+            await wait_for_diagnosis(app, pilot)
+            assert requests == []
+            assert "Local rules" in str(app.query_one("#result").render())
+            await pilot.press("f2", "tab", "enter")
             await app.workers.wait_for_complete()
             await pilot.pause()
+            assert isinstance(app.screen, tui.RequestReview)
             await pilot.press("tab")
             assert app.screen.query_one("#send").has_focus
             await pilot.press("enter")
-            await app.workers.wait_for_complete()
-            await pilot.pause()
+            await wait_for_diagnosis(app, pilot)
             assert len(requests) == 1
             assert recent(5)[0][-1] == "An example with [REDACTED]."
 
@@ -202,3 +220,20 @@ def test_api_setup_preview_cancel_and_send(monkeypatch):
         assert "Provider: Gemini" in response.output
         assert secret not in response.output
         assert len(requests) == 2
+
+
+def test_primary_diagnosis_points_to_the_active_provider_key():
+    async def flow():
+        app = tui.FaultlineApp(Settings(provider="gemini", model="example-model"))
+        async with app.run_test(size=(90, 28)) as pilot:
+            await pilot.press("f3", "right", "enter")
+            assert app.draft_provider == "openai"
+            await pilot.press("f2")
+            app.query_one("#editor", TextArea).text = "FileNotFoundError: sample.txt"
+            await pilot.press("tab", "enter")
+            assert app.query_one(ContentSwitcher).current == "api"
+            assert app.draft_provider == "gemini"
+            assert app.query_one("#api-key").has_focus
+            assert "GEMINI_API_KEY" in str(app.query_one("#api-message").render())
+
+    asyncio.run(flow())

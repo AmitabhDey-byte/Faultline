@@ -33,7 +33,44 @@ def test_local_error_parsing(context, kind):
 def test_manual_diagnosis_from_pipe():
     result = CliRunner().invoke(app, ["diagnose"], input="ModuleNotFoundError: No module named 'torch'\n")
     assert result.exit_code == 0
-    assert "python -m pip install torch" in result.output
+    assert "-m pip install torch" in result.output
+
+
+@pytest.mark.parametrize(("failure", "expected"), [
+    (Failure(command="python3 app.py", stderr="ModuleNotFoundError: No module named 'requests'"),
+     "python3 -m pip install requests"),
+    (Failure(command=".venv/bin/python app.py", stderr="ModuleNotFoundError: No module named 'PIL'"),
+     ".venv/bin/python -m pip install Pillow"),
+    (Failure(stderr="ModuleNotFoundError: No module named 'my_local_module'"), "project module"),
+    (Failure(stderr="ModuleNotFoundError: No module named 'os.path.missing'"), "import spelling"),
+    (Failure(stderr="Error: Cannot find module '@scope/tool'"), "npm ls @scope/tool"),
+    (Failure(stderr="Error: Cannot find module './utils'"), "import path"),
+    (Failure(stderr="npm error ERESOLVE unable to resolve dependency tree"), "npm ls"),
+    (Failure(stderr="error: externally-managed-environment"), "python3 -m venv .venv"),
+    (Failure(stderr="OSError: [Errno 98] Address already in use: port 3000"), "port 3000"),
+    (Failure(stderr="ConnectionRefusedError: [Errno 111] Connection refused"), "ss -ltn"),
+    (Failure(stderr="curl: (6) Could not resolve host: example.test"), "nslookup"),
+    (Failure(stderr="ssl.SSLCertVerificationError: certificate verify failed"), "CA certificate"),
+    (Failure(stderr="NameError: name 'invoice' is not defined", grounding={"source": {"file": "app.py", "line": 12}}),
+     "app.py:12"),
+    (Failure(stderr="IndexError: list index out of range"), "sequence length"),
+    (Failure(stderr="FileNotFoundError: [Errno 2] No such file or directory: 'data.csv'"), "data.csv"),
+    (Failure(stderr="OSError: [Errno 28] No space left on device"), "df -h"),
+])
+def test_practical_local_advice(failure, expected):
+    result = diagnose_local(failure)
+    assert result.error_type != "Unclassified failure"
+    assert expected in result.solution
+    assert len(result.solution) <= 700
+
+
+def test_missing_known_submodule_does_not_suggest_reinstall():
+    result = diagnose_local(Failure(
+        command="python app.py", stderr="ModuleNotFoundError: No module named 'requests.missing'",
+        grounding={"versions": {"Python package requests": "2.32.0"}},
+    ))
+    assert "pip install" not in result.solution
+    assert "package version" in result.solution
 
 
 @pytest.mark.parametrize(("text", "secret"), [
