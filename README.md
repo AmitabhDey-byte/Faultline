@@ -50,7 +50,7 @@ sudo apt update &&
 sudo apt install faultline
 ~~~
 
-You can also download `faultline_0.4.1_amd64.deb` and install it from your download directory with `sudo apt install ./faultline_0.4.1_amd64.deb`. [Latest release](https://github.com/AmitabhDey-byte/Faultline/releases/latest)
+You can also download `faultline_0.4.2_amd64.deb` and install it from your download directory with `sudo apt install ./faultline_0.4.2_amd64.deb`. [Latest release](https://github.com/AmitabhDey-byte/Faultline/releases/latest)
 
 ### Standalone Linux x64 archive
 
@@ -58,7 +58,7 @@ From the directory containing the Linux release archive, extract and install the
 
 ~~~bash
 unpack="$(mktemp -d)"
-tar -xzf faultline-0.4.1-linux-x64.tar.gz -C "$unpack"
+tar -xzf faultline-0.4.2-linux-x64.tar.gz -C "$unpack"
 sudo install -m 0755 "$unpack/faultline" /usr/local/bin/faultline
 faultline
 ~~~
@@ -100,9 +100,9 @@ faultline init --shell powershell  # Current user's PowerShell profile
 
 Open a new interactive shell to activate the hook. Bash login shells need their login startup file to source `.bashrc`. For a custom startup path or a `ZDOTDIR` that your shell does not export, pass `--rc /path/to/.zshrc`. Re-running `init` refreshes the hook and keeps a single startup block.
 
-After a failed command, the hook asks whether to explain it. With an API provider configured, review the context and type `y` to approve the request. Bash uses interactive history to identify the command and preserves existing `PROMPT_COMMAND` entries. Zsh uses its `preexec` and `precmd` hook arrays. The hook collects command text and exit statuses. `faultline shell` also keeps a bounded output tail in memory and resets it before each command.
+After a failed command, the hook asks whether to explain it. With an API provider configured, review the context and type `y` to approve the request. Bash uses interactive history to identify the command and preserves existing `PROMPT_COMMAND` entries. Zsh uses its `preexec` and `precmd` hook arrays. The hook collects command text and exit statuses. `faultline shell` keeps a bounded output tail for the current command and a snapshot for the most recent failure in session memory.
 
-Use `fl` or `wtf` to ask for the recent failure. Fish and PowerShell use these manual shortcuts. PowerShell also installs `Invoke-Faultline` and keeps its built-in `fl` alias for `Format-List`. The PowerShell shortcut uses the previous top-level history entry and the status available at invocation.
+Use `fl` or `wtf` to ask about the recent failure. In `faultline shell`, the shortcuts use that failure's captured output even after a later successful command or with automatic prompts disabled. Fish and PowerShell use manual shortcuts. PowerShell installs `Invoke-Faultline` and keeps its built-in `fl` alias for `Format-List`. The PowerShell shortcut uses the previous top-level history entry and the status available at invocation.
 
 Set `faultline config auto_detect false` to disable automatic prompts. The change takes effect on the next detected failure. To remove the integration, delete the block between the Faultline comments in your startup file and restart the shell.
 
@@ -225,7 +225,7 @@ faultline watch -- python app.py
 faultline undo
 ~~~
 
-`watch` streams the foreground command's usual output. When the command fails, Faultline tries to locate the project frame in a Python, Node.js, GCC/Clang, Rust, or Go trace and checks available runtime and package versions. The API preview shows up to 15 source lines on each side of the reported line. Faultline masks home directory names, connection strings, and recognized secrets before sending approved context.
+`watch` streams the foreground command's usual output. When the command fails, Faultline tries to locate the project frame in a Python, Node.js, GCC/Clang, Rust, or Go trace. It reads available Python runtime and Python or JavaScript package versions from local metadata without running version commands. The API preview shows up to 15 source lines on each side of the reported line. Faultline masks home directory names, connection strings, and recognized secrets before sending approved context.
 
 A model can propose a small edit in the reported file. Faultline validates the path and line range and shows a colored unified diff. Press **A** to apply and retry, **E** to open the reported line in your configured `EDITOR`, or **S** or Enter to skip. A running dev server is retried only after a patch is applied. In Bash or Zsh hook mode, an approved patch can be applied and you control when to rerun the original shell input.
 
@@ -233,17 +233,43 @@ Faultline preserves existing line endings and checks indentation, limits changes
 
 ## Choose an inference provider
 
+Faultline's diagnosis includes concrete checks, a targeted repair and a way to verify it. AI providers receive the approved error evidence and available source and dependency context. The built-in rules cover common Python, JavaScript, npm, networking, TLS, disk, file, and Git failures, with commands suited to the detected problem. For an unknown error, Faultline requests the information needed to narrow it down.
+
 On a fresh setup, Faultline selects the keyless hosted endpoint unless it finds a supported API key in your environment. Cloud inference asks for approval by default. When a model is unavailable, rate-limited, or declined, Faultline falls back to built-in rules. Set `faultline config provider local` to use those rules directly.
 
-The hosted backend is in `worker/`. It serves the existing website assets and handles `POST /v1/chat/completions` through Workers AI with a rate limit. Build the website and deploy the Worker from an authenticated Cloudflare account to activate that route.
+### Deploy Faultline Hosted
+
+The Worker serves the website and routes `/v1/*` to the API. Use the Cloudflare account that owns the existing `faultline` Worker at `faultline.amitabhdey101.workers.dev`. The Wrangler configuration supplies the `AI` and `CHAT_LIMIT` bindings. Requests use the deploying account's Workers AI quota. [Cloudflare Workers AI bindings](https://developers.cloudflare.com/workers-ai/configuration/bindings/)
+
+Run these commands from the repository root.
 
 ~~~bash
+npx wrangler@4 login
+npx wrangler@4 whoami
 npm --prefix website ci
 npm --prefix website run build
-npx wrangler deploy --config worker/wrangler.jsonc
+npx wrangler@4 deploy --dry-run --config worker/wrangler.jsonc
+npx wrangler@4 deploy --config worker/wrangler.jsonc
 ~~~
 
-Use `npx wrangler deploy --dry-run --config worker/wrangler.jsonc` to check the bundle before deployment.
+Check that Cloudflare is running the API and that both bindings are available.
+
+~~~bash
+curl -i https://faultline.amitabhdey101.workers.dev/v1/health
+~~~
+
+Expect HTTP 200 and `{"service":"faultline-hosted","ok":true,"bindings":{"ai":true,"rate_limit":true}}`. A website response means the active deployment is serving static assets at the API path. HTTP 503 with a false binding means the deployment is missing that binding. This health check makes no inference call.
+
+Then run one real diagnosis and look for **Provider: Faultline Hosted**.
+
+~~~bash
+faultline config provider hosted
+faultline diagnose --cloud "ModuleNotFoundError: No module named 'requests'"
+~~~
+
+If the existing Worker deploys from GitHub, open its **Settings → Build**. Set the root to the repository root, the build command to `npm --prefix website ci && npm --prefix website run build`, and the deploy command to `npx wrangler@4 deploy --config worker/wrangler.jsonc`. Use your production branch for the deployment. [Cloudflare build configuration](https://developers.cloudflare.com/workers/ci-cd/builds/configuration/)
+
+Hosted inference uses Workers AI JSON Mode and returns a complete diagnosis. The CLI uses the configured request timeout, which defaults to 30 seconds. [Cloudflare JSON Mode](https://developers.cloudflare.com/workers-ai/features/json-mode/)
 
 ### Run a model offline
 
@@ -264,7 +290,7 @@ Faultline defaults to `http://127.0.0.1:11434/v1/chat/completions`. Set `offline
 
 On a fresh setup, `--local` can discover an already installed Ollama model on loopback and falls back to local rules when the server is unavailable.
 
-In the terminal workspace, press F3, choose **Ollama**, and select **Detect Ollama model** or enter your model ID. Save the provider to use that model in **Diagnose offline**. If Faultline runs in WSL, Ollama's loopback endpoint must be reachable from WSL.
+In the terminal workspace, press F3, choose **Ollama**, and select **Detect Ollama model** or enter your model ID. Save the provider, then select **Diagnose** to use the model. If Faultline runs in WSL, Ollama's loopback endpoint must be reachable from WSL.
 
 ### Bring your own API key
 
@@ -289,7 +315,7 @@ Existing custom endpoints still work through `openai-compatible`. Set `endpoint`
 
 ### Control what goes online
 
-The terminal workspace shows a redacted preview for every API request. At the command line, `--cloud` consents for the current invocation and `--local` keeps it offline. `faultline config auto_cloud true` enables standing consent for command-line diagnosis. Changing the provider, model, custom endpoint, or key reference through the CLI resets that setting.
+In the terminal workspace, **Diagnose** uses the selected provider and shows a redacted preview before any API request. **Use local rules** runs the built-in diagnosis for that request. At the command line, `--cloud` grants consent for the current invocation and `--local` keeps it offline. For a script or redirected output, Faultline explains when approval is needed. `faultline config auto_cloud true` enables standing consent for command-line diagnosis. Changing the provider, model, custom endpoint, or key reference through the CLI resets that setting.
 
 ## Configuration
 
