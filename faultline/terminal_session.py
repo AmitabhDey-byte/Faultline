@@ -19,6 +19,8 @@ from .shell import Shell, Tail, _write_output, external_launch, hook_code
 _DIRECTORY_PREFIX = "faultline-terminal-"
 _SESSION = "FAULTLINE_TERMINAL_SESSION"
 _EXECUTABLE = "FAULTLINE_TERMINAL_EXECUTABLE"
+_REQUEST = re.compile(rb"(last;)?([0-9a-f]{32})")
+_MAX_ACTION = len(b"last;") + 32
 
 
 def _marker(session: Path) -> bytes:
@@ -31,6 +33,7 @@ class _Capture:
         self.marker = _marker(session)
         self.pending = b""
         self.tail = Tail()
+        self.last_failure = b""
 
     def _show(self, data: bytes) -> None:
         if data:
@@ -53,7 +56,7 @@ class _Capture:
             self._show(data[:start])
             end = data.find(b"\x07", start + len(self.marker))
             if end == -1:
-                if len(data) - start <= len(self.marker) + 32:
+                if len(data) - start <= len(self.marker) + _MAX_ACTION:
                     self.pending = data[start:]
                     return
                 self._show(data[start:start + len(self.marker)])
@@ -62,22 +65,41 @@ class _Capture:
             action = data[start + len(self.marker):end]
             if action == b"reset":
                 self.tail = Tail()
-            elif re.fullmatch(rb"[0-9a-f]{32}", action):
+            elif action == b"remember":
+                self.last_failure = self.tail.text().encode()[-CAPTURE_LIMIT:]
+            elif request := _REQUEST.fullmatch(action):
+                tail = self.last_failure if request[1] else self.tail.text().encode()[-CAPTURE_LIMIT:]
                 with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as channel:
                     channel.setblocking(False)
                     try:
-                        channel.sendto(self.tail.text().encode()[-CAPTURE_LIMIT:], str(self.session / action.decode()))
+                        channel.sendto(tail, str(self.session / request[2].decode()))
                     except OSError:
                         pass
             data = data[end + 1:]
 
 
-def output_tail() -> str | None:
+def _capture_session() -> Path | None:
     directory = os.environ.get(_SESSION)
     if not directory:
         return None
     session = Path(directory)
     if session.parent != Path("/tmp") or not session.name.startswith(_DIRECTORY_PREFIX):
+        return None
+    return session
+
+
+def remember_output() -> None:
+    if session := _capture_session():
+        try:
+            with open("/dev/tty", "wb", buffering=0) as terminal:
+                terminal.write(_marker(session) + b"remember\x07")
+        except OSError:
+            pass
+
+
+def output_tail(*, last_failure: bool = False) -> str | None:
+    session = _capture_session()
+    if session is None:
         return None
     request = uuid4().hex
     address = session / request
@@ -87,7 +109,8 @@ def output_tail() -> str | None:
             channel.bind(str(address))
             bound = True
             channel.settimeout(1)
-            terminal.write(_marker(session) + request.encode() + b"\x07")
+            action = f"last;{request}" if last_failure else request
+            terminal.write(_marker(session) + action.encode() + b"\x07")
             return channel.recv(CAPTURE_LIMIT).decode("utf-8", errors="replace").strip() or None
     except OSError:
         return None

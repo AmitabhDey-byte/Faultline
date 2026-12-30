@@ -38,10 +38,11 @@ _faultline_bash_prompt() {
         if [[ -n $stages ]]; then
             flags+=(--stages "$stages")
         fi
-        _faultline_last_command=$cmd
-        _faultline_last_status=$rc
-        _faultline_last_flags=("${flags[@]}")
-        command "$_faultline_executable" _hook "$rc" "${flags[@]}" <<< "$cmd" || :
+        if command "$_faultline_executable" _hook "$rc" "${flags[@]}" <<< "$cmd"; then
+            _faultline_last_command=$cmd
+            _faultline_last_status=$rc
+            _faultline_last_flags=("${flags[@]}")
+        fi
     fi
     return "$rc"
 }

@@ -3,6 +3,7 @@ import os
 import shutil
 import subprocess
 import sys
+from pathlib import Path
 
 import httpx
 import pytest
@@ -15,6 +16,7 @@ from faultline.config import Settings, load_settings
 from faultline.context import inspect_error
 from faultline.context import env_inspector
 from faultline.core import Failure, diagnose_local, ground_failure, preview_text, redact
+from faultline.editor import backup_manager
 from faultline.editor.backup_manager import apply_patch, undo
 from faultline.editor.contract import CodePatch
 from faultline.editor.diff_engine import preview_patch
@@ -82,7 +84,7 @@ def test_api_preview_matches_redacted_source(project):
         preview_patch(window, proposal(start=1, end=1, replacement=["pass"]))
 
 
-def test_grounding_uses_installed_package_versions(project, monkeypatch):
+def test_grounding_uses_installed_package_versions(project):
     virtual = project / ".venv"
     bin_dir = virtual / ("Scripts" if os.name == "nt" else "bin")
     bin_dir.mkdir(parents=True)
@@ -94,8 +96,8 @@ def test_grounding_uses_installed_package_versions(project, monkeypatch):
     metadata = site / "requests-2.32.0.dist-info"
     metadata.mkdir(parents=True)
     (metadata / "METADATA").write_text("Name: requests\nVersion: 2.32.0\n", encoding="utf-8")
-    monkeypatch.setattr(env_inspector, "_version", lambda *args: "Python 3.12.0")
     python = env_inspector.versions([str(executable)], project, project, "No module named 'requests'", None)
+    assert python["Python"] == "Python 3.12.0"
     assert python["Python package requests"] == "2.32.0"
     (project / "package.json").write_text('{"dependencies":{"express":"^5.0.0"}}', encoding="utf-8")
     package = project / "node_modules" / "express"
@@ -103,6 +105,19 @@ def test_grounding_uses_installed_package_versions(project, monkeypatch):
     (package / "package.json").write_text('{"version":"5.1.2"}', encoding="utf-8")
     js = env_inspector.versions(None, project, project, "", project / "app.js")
     assert js["JavaScript package express"] == "5.1.2"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="uses a POSIX executable script")
+@pytest.mark.parametrize("name", ["python", "node"])
+def test_grounding_does_not_run_the_failed_executable(project, name):
+    executable = project / name
+    executable.write_text("#!/bin/sh\nprintf x >> invocations\nexit 1\n", encoding="utf-8")
+    executable.chmod(0o700)
+    launcher = Path(sys.executable).with_name("faultline")
+    result = subprocess.run([str(launcher), "run", "--local", "--", str(executable)],
+                            capture_output=True, text=True, timeout=10)
+    assert result.returncode == 1, result.stderr
+    assert (project / "invocations").read_text() == "x"
 
 
 def test_patch_preserves_utf8_bom_crlf_and_undo(project):
@@ -117,6 +132,37 @@ def test_patch_preserves_utf8_bom_crlf_and_undo(project):
     assert snapshot.parent == project / ".faultline" / "backups"
     assert sample.read_bytes() == original.replace(b"2", b"3")
     assert undo(project) == "app.py" and sample.read_bytes() == original
+    assert undo(project) is None
+
+
+@pytest.mark.parametrize("after_write", [False, True])
+def test_interrupted_patch_keeps_undo_available(project, monkeypatch, after_write):
+    target = project / "app.py"
+    original = b"def run():\n\treturn 2\n"
+    target.write_bytes(original)
+    _, window = inspect_error('File "app.py", line 2', None, redact)
+    first = preview_patch(window, proposal())
+    apply_patch(first)
+    _, window = inspect_error('File "app.py", line 2', None, redact)
+    second = preview_patch(window, proposal(replacement=["\treturn 4"]))
+    write = backup_manager._write_if_current
+
+    def interrupt(*args):
+        if after_write:
+            write(*args)
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as interrupted:
+        interrupted.setattr(backup_manager, "_write_if_current", interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            apply_patch(second)
+
+    if after_write:
+        assert target.read_bytes() == second.updated
+        assert undo(project) == "app.py"
+    assert target.read_bytes() == first.updated
+    assert undo(project) == "app.py"
+    assert target.read_bytes() == original
     assert undo(project) is None
 
 

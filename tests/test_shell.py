@@ -309,6 +309,39 @@ def test_faultline_shell_diagnoses_terminal_output(shell_name):
 
 @pytest.mark.parametrize("shell_name", ["bash", "zsh"])
 @linux_only
+def test_manual_diagnosis_uses_output_from_the_last_failure(shell_name):
+    if shutil.which(shell_name) is None:
+        pytest.skip(f"{shell_name} is not on PATH")
+    (Path.home() / f".{shell_name}rc").write_text("PS1='READY> '\nunset HISTFILE\n")
+    config_path().write_text('provider = "local"\nauto_detect = false\n', encoding="utf-8")
+
+    with terminal_session([str(CLI), "shell", "--shell", shell_name]) as fd:
+        read_until(fd, b"READY> ")
+        failure = shlex.join([sys.executable, "-c", "open('missing-invoice.json')"])
+        os.write(fd, failure.encode() + b"\n")
+        original = read_until(fd, b"READY> ")
+        assert b"FileNotFoundError" in original and b"Ask Faultline" not in original
+
+        os.write(fd, b"printf '%s\\n' 'PermissionError: Permission denied'\n")
+        assert b"PermissionError" in read_until(fd, b"READY> ")
+        os.write(fd, b"printf 'a\\n' | grep absent | cat\n")
+        assert b"Ask Faultline" not in read_until(fd, b"READY> ")
+        for shortcut in (b"wtf\n", b"fl\n"):
+            os.write(fd, shortcut)
+            result = read_until(fd, b"READY> ")
+            assert b"A required path could not be found." in result
+            assert b"PermissionError" not in result
+
+        os.write(fd, b"(exit 17)\n")
+        read_until(fd, b"READY> ")
+        os.write(fd, b"wtf\n")
+        result = read_until(fd, b"READY> ")
+        assert b"The command exited with status 17." in result
+        assert b"A required path could not be found." not in result
+
+
+@pytest.mark.parametrize("shell_name", ["bash", "zsh"])
+@linux_only
 def test_interactive_pipeline_stages_and_shared_output(shell_name, monkeypatch, tmp_path):
     if shutil.which(shell_name) is None:
         pytest.skip(f"{shell_name} is not on PATH")

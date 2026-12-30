@@ -22,10 +22,11 @@ _faultline_zsh_precmd() {
         if [[ $stages == *,* && ${#stages} -le 256 ]]; then
             flags+=(--stages "$stages")
         fi
-        typeset -g _faultline_last_command=$cmd _faultline_last_status=$rc
-        typeset -ga _faultline_last_flags
-        _faultline_last_flags=("${flags[@]}")
-        command "$_faultline_executable" _hook "$rc" "${flags[@]}" <<< "$cmd" || :
+        if command "$_faultline_executable" _hook "$rc" "${flags[@]}" <<< "$cmd"; then
+            typeset -g _faultline_last_command=$cmd _faultline_last_status=$rc
+            typeset -ga _faultline_last_flags
+            _faultline_last_flags=("${flags[@]}")
+        fi
     fi
     return 0
 }

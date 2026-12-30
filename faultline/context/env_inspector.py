@@ -3,7 +3,6 @@ import json
 import os
 import re
 import shutil
-import subprocess
 import sys
 import sysconfig
 from pathlib import Path
@@ -11,9 +10,8 @@ from pathlib import Path
 from .paths import read_source
 
 
-_TOOLS = {"node": ("--version",), "gcc": ("--version",), "g++": ("--version",),
-          "clang": ("--version",), "clang++": ("--version",), "rustc": ("--version",), "go": ("version",)}
 _PY = re.compile(r"python(?:3(?:\.\d+)?)?\Z", re.I)
+_VENV_VERSION = re.compile(r"^version(?:_info)?[ \t]*=[ \t]*(\d{1,3}\.\d{1,3}(?:\.\d{1,3})?)", re.M)
 _IMPORT = re.compile(r"^\s*(?:from|import)\s+([a-zA-Z_]\w*)", re.M)
 _MISSING_PY = re.compile(r"""No module named ['"]([a-zA-Z_]\w*)""")
 _MISSING_JS = re.compile(r"""Cannot find (?:module|package) ['"](@[\w.-]+/[\w.-]+|[\w.-]+)""")
@@ -22,24 +20,14 @@ _DISTRIBUTIONS = {"PIL": "Pillow", "yaml": "PyYAML", "cv2": "opencv-python", "do
                   "bs4": "beautifulsoup4", "sklearn": "scikit-learn"}
 
 
-def _version(path: Path, args: tuple[str, ...], directory: Path) -> str:
-    # Only query the recognized executable from the original invocation.
-    from ..shell import external_launch
-
+def _venv_version(config: Path) -> str:
     try:
-        with external_launch() as env:
-            result = subprocess.run(
-                (str(path), *args), cwd=directory, env=env, stdin=subprocess.DEVNULL, capture_output=True,
-                timeout=0.75, encoding="utf-8", errors="replace",
-                creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0,
-            )
-    except (OSError, subprocess.TimeoutExpired):
+        with config.open("rb") as file:
+            contents = file.read(8192).decode("utf-8-sig")
+    except (OSError, UnicodeError):
         return ""
-    if result.returncode == 0:
-        for line in (result.stdout or result.stderr).splitlines():
-            if line.strip():
-                return line.strip()[:180]
-    return ""
+    match = _VENV_VERSION.search(contents)
+    return match[1] if match else ""
 
 
 def _json_file(path: Path, root: Path) -> dict:
@@ -62,12 +50,7 @@ def versions(
     chosen = shutil.which(argv[0]) if argv else None
     path = directory / chosen if chosen else None
     name = path.stem.lower() if path else ""
-    python = path is not None and _PY.fullmatch(name)
-    if path and (args := ("-I", "-S", "--version") if python else _TOOLS.get(name)):
-        runtime = _version(path, args, directory)
-        if runtime:
-            result["Python" if python else name] = runtime
-    if python:
+    if path is not None and _PY.fullmatch(name):
         names = set(_MISSING_PY.findall(output))
         if source and source.suffix == ".py":
             try:
@@ -77,13 +60,20 @@ def versions(
                 pass
         env = path.parent.parent
         sites: list[Path] = []
-        if (env / "pyvenv.cfg").is_file():
+        config = env / "pyvenv.cfg"
+        version = ""
+        if config.is_file():
+            version = _venv_version(config)
             if os.name == "nt":
                 sites = [env / "Lib" / "site-packages"]
-            elif match := re.search(r"Python (\d+\.\d+)", result.get("Python", "")):
-                sites = [env / "lib" / f"python{match[1]}" / "site-packages"]
+            elif version:
+                major_minor = ".".join(version.split(".")[:2])
+                sites = [env / "lib" / f"python{major_minor}" / "site-packages"]
         elif path.absolute() == Path(sys.executable).absolute() and not getattr(sys, "frozen", False):
+            version = sys.version.split()[0]
             sites = [Path(sysconfig.get_path(kind)) for kind in ("purelib", "platlib")]
+        if version:
+            result["Python"] = f"Python {version}"
         wanted = {_DISTRIBUTIONS.get(name, name).lower() for name in sorted(names)[:16]}
         if sites and wanted:
             try:

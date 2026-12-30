@@ -111,6 +111,14 @@ def _apply_locked(patch: ReviewedPatch, archive: Path) -> Path:
     except (OSError, ValueError):
         backup.unlink(missing_ok=True)
         raise
+    except KeyboardInterrupt:
+        # An interrupt can arrive before or after the atomic replacement.
+        try:
+            if read_source(source_path(source.root, target))[0] == patch.original:
+                backup.unlink(missing_ok=True)
+        except (OSError, ValueError):
+            pass
+        raise
     return backup
 
 
