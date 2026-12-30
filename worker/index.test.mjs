@@ -68,6 +68,7 @@ for (const result of [diagnosis, JSON.stringify(diagnosis)]) {
         assert.match(payload.messages[0].content, /Local operating system: Linux\./);
         assert.match(payload.messages[0].content, /copyable commands/);
         assert.match(payload.messages[0].content, /concrete verification check/);
+        assert.match(payload.messages[0].content, /-m pip show PACKAGE/);
         assert.deepEqual(payload.messages[1], input.messages[1]);
         return { response: result };
       } },

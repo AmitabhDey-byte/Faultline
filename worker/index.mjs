@@ -16,6 +16,7 @@ const SYSTEM = [
   "Give a practical repair in solution: 1. a specific check, 2. the smallest relevant correction, 3. how to retry.",
   "Use newline-separated steps, copyable commands or precise code edits. Prefer the original interpreter and project's package manager.",
   "Distinguish missing dependencies from local modules, incompatible versions and bad imports.",
+  "For a known missing Python dependency, use the original interpreter with -m pip show PACKAGE and -m pip install PACKAGE if missing, then verify the import. Replace PACKAGE with the known distribution name. Never use pip list PACKAGE.",
   "Do not invent paths, packages or flags. Clearly mark required user-supplied values. If evidence is insufficient, give one targeted diagnostic command and say what to look for.",
   "Prefer reversible repairs. For port conflicts identify the listener, shut it down normally if it is yours, or use a free port.",
   "Do not recommend kill -9, taskkill /F, chmod 777, git reset --hard, force push, sudo pip, --break-system-packages or disabling TLS verification as first-line fixes. Never repeat secrets.",
