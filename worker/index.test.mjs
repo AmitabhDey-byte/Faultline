@@ -63,7 +63,10 @@ for (const result of [diagnosis, JSON.stringify(diagnosis)]) {
       AI: { run: async (model, payload) => {
         assert.match(model, /^@cf\//);
         assert.equal(payload.max_tokens, 2400);
-        assert.deepEqual(payload.response_format, { type: "json_object" });
+        assert.equal(payload.response_format.type, "json_schema");
+        assert.deepEqual(payload.response_format.json_schema.required,
+          ["error_type", "summary", "root_cause", "solution", "why", "confidence"]);
+        assert.equal(payload.response_format.json_schema.properties.solution.type, "string");
         assert.doesNotMatch(payload.messages[0].content, /Example client prompt/);
         assert.match(payload.messages[0].content, /Local operating system: Linux\./);
         assert.match(payload.messages[0].content, /copyable commands/);
@@ -79,6 +82,15 @@ for (const result of [diagnosis, JSON.stringify(diagnosis)]) {
     assert.deepEqual(JSON.parse((await response.json()).choices[0].message.content), diagnosis);
   });
 }
+
+test("normalizes numbered solutions and confidence from a usable model response", async () => {
+  const result = { ...diagnosis, confidence: "High", solution: ["1. Check the file.", "2. Correct the path."] };
+  const env = { CHAT_LIMIT: rateLimit, AI: { run: async () => ({ response: result }) } };
+  const response = await worker.fetch(request(), env);
+  assert.equal(response.status, 200);
+  assert.deepEqual(JSON.parse((await response.json()).choices[0].message.content),
+    { ...diagnosis, solution: "1. Check the file.\n2. Correct the path." });
+});
 
 test("rejects malformed and oversized inputs before inference", async () => {
   const env = { CHAT_LIMIT: rateLimit, AI: { run: () => assert.fail("called inference") } };

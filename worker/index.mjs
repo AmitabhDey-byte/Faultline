@@ -31,6 +31,26 @@ const PATCH = [
   "Omit patch if evidence is insufficient or the change would touch redacted lines.",
 ].join(" ");
 
+function responseSchema(allowPatch) {
+  const properties = Object.fromEntries(FIELDS.map(field => [field, { type: "string" }]));
+  properties.confidence = { type: "string", enum: CONFIDENCE };
+  if (allowPatch) {
+    properties.patch = {
+      type: "object",
+      properties: {
+        plain_explanation: { type: "string" },
+        target_file: { type: "string" },
+        start_line: { type: "integer" },
+        end_line: { type: "integer" },
+        replacement_lines: { type: "array", items: { type: "string" } },
+        confidence: { type: "string", enum: CONFIDENCE },
+      },
+      required: ["plain_explanation", "target_file", "start_line", "end_line", "replacement_lines", "confidence"],
+    };
+  }
+  return { type: "object", properties, required: [...FIELDS, "confidence"] };
+}
+
 function json(body, status = 200, headers = {}) {
   return Response.json(body, { status, headers: { "Cache-Control": "no-store", ...headers } });
 }
@@ -72,17 +92,23 @@ function parseDiagnosis(response, sourceFile) {
   let result = response;
   if (typeof response === "string") {
     try {
-      result = JSON.parse(response);
+      const text = response.trim();
+      const fenced = /^\x60\x60\x60(?:json)?\s*([\s\S]*?)\s*\x60\x60\x60$/i.exec(text);
+      result = JSON.parse(fenced ? fenced[1] : text);
     } catch {
       return null;
     }
   }
   const validText = (value, limit) => typeof value === "string" && Boolean(value.trim()) && value.length <= limit;
-  if (!isRecord(result) || !FIELDS.every(field => validText(result[field], 700))
-      || !CONFIDENCE.includes(result.confidence)) return null;
+  if (!isRecord(result)) return null;
+  if (Array.isArray(result.solution) && result.solution.every(step => typeof step === "string")) {
+    result = { ...result, solution: result.solution.join("\n") };
+  }
+  const confidence = typeof result.confidence === "string" ? result.confidence.trim().toLowerCase() : "";
+  if (!FIELDS.every(field => validText(result[field], 700)) || !CONFIDENCE.includes(confidence)) return null;
 
   const diagnosis = Object.fromEntries(FIELDS.map(field => [field, result[field]]));
-  diagnosis.confidence = result.confidence;
+  diagnosis.confidence = confidence;
   const patch = result.patch;
   if (sourceFile && isRecord(patch) && patch.target_file === sourceFile
       && validText(patch.plain_explanation, 700) && CONFIDENCE.includes(patch.confidence)
@@ -157,7 +183,7 @@ export default {
           { role: "user", content: messages[1].content },
         ],
         max_tokens: maxTokens,
-        response_format: { type: "json_object" },
+        response_format: { type: "json_schema", json_schema: responseSchema(Boolean(sourceFile)) },
       });
     } catch {
       return error(503, "Hosted inference is temporarily unavailable.");
